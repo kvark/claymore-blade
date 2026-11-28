@@ -21,7 +21,10 @@ impl Game {
             Mode::World => self.click_world(nx, ny),
             Mode::Town => self.click_town(nx, ny),
             Mode::Combat => self.click_combat(nx, ny, screen),
-            Mode::Result => self.click_result(),
+            Mode::Result => {
+                audio::click();
+                self.dismiss_result();
+            }
             Mode::Codex => {
                 audio::play("close");
                 self.mode = Mode::World;
@@ -30,8 +33,8 @@ impl Game {
         }
     }
 
-    pub(super) fn click_result(&mut self) {
-        audio::click();
+    pub(super) fn dismiss_result(&mut self) {
+        self.esc_arm = 0.0;
         self.combat = None;
         self.result_win = None;
         if self.scene.is_some() {
