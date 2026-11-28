@@ -275,7 +275,24 @@ impl Game {
         self.result_win = p.result_win;
         self.scene = p.scene;
         self.pending_encounter = p.pending_encounter;
-        self.mode = resume_mode(p.mode, self.combat.is_some(), self.scene.is_some());
+        // Older builds could save a victory offer tagged as World if the
+        // player pressed Escape on the result. An actual choice clears scene.
+        let saved_mode = if p.mode == Mode::World
+            && p.result_win == Some(true)
+            && self.scene.as_ref().is_some_and(|scene| {
+                matches!(
+                    scene.id,
+                    dialog::SceneId::RakiJoin
+                        | dialog::SceneId::RecruitPaburo
+                        | dialog::SceneId::RecruitPieta
+                )
+            })
+        {
+            Mode::Result
+        } else {
+            p.mode
+        };
+        self.mode = resume_mode(saved_mode, self.combat.is_some(), self.scene.is_some());
         if self.mode != Mode::Scene {
             self.scene = None;
         }
@@ -644,6 +661,97 @@ mod tests {
         let p = save::load_save().expect("persist after flee");
         assert!(p.combat.is_none(), "save must not restore abandoned fight");
         assert_ne!(p.mode, Mode::Combat);
+    }
+
+    #[test]
+    fn result_escape_and_click_preserve_recruitment_until_choice() {
+        use crate::dialog::SceneId;
+        use winit::keyboard::KeyCode::Escape;
+
+        for (encounter, scene) in [
+            ("doga-yoma", SceneId::RakiJoin),
+            ("paburo-nest", SceneId::RecruitPaburo),
+            ("pieta-worm", SceneId::RecruitPieta),
+        ] {
+            for escape in [true, false] {
+                let mut g = Game::new();
+                g.world = new_world();
+                let screen = [1280.0, 800.0];
+                g.finish_combat_id(true, encounter);
+                if escape {
+                    g.key(Escape, true);
+                } else {
+                    g.click(0.17, 0.78, screen);
+                }
+
+                let mut resumed = Game::new();
+                resumed.continue_hunt();
+                assert_eq!(resumed.mode, Mode::Scene, "{encounter}, escape={escape}");
+                assert_eq!(g.mode, Mode::Scene);
+                assert_eq!(resumed.scene.as_ref().unwrap().id, scene);
+                assert_eq!(resumed.world.ledger.missions, 1);
+                assert_eq!(resumed.world.party, ["clare"]);
+                assert!(!resumed.world.raki);
+                if scene == SceneId::RecruitPaburo {
+                    assert_eq!(
+                        resumed.world.locations["paburo"].status,
+                        world::WorldStatus::Cleared
+                    );
+                    assert_eq!(
+                        resumed.world.locations["gonal"].status,
+                        world::WorldStatus::Beacon
+                    );
+                    while !resumed.scene.as_ref().unwrap().at_end() {
+                        resumed.click(0.5, 0.5, screen);
+                    }
+                    // Accept when arriving via Escape, decline when using the mouse.
+                    resumed.click(if escape { 0.16 } else { 0.34 }, 0.82, screen);
+                    assert_eq!(resumed.mode, Mode::World);
+                    let expected: &[_] = if escape {
+                        &["clare", "miria", "helen"]
+                    } else {
+                        &["clare"]
+                    };
+                    assert_eq!(resumed.world.party, expected);
+                    let saved = save::load_save().unwrap();
+                    assert_eq!(saved.mode, Mode::World);
+                    assert!(saved.scene.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn continue_recovers_legacy_world_save_with_undecided_recruitment() {
+        let mut g = Game::new();
+        g.world = new_world();
+        g.finish_combat_id(true, "paburo-nest");
+        // The old Escape handler persisted World without clearing the offer.
+        g.mode = Mode::World;
+        g.persist();
+
+        let mut resumed = Game::new();
+        resumed.continue_hunt();
+        assert_eq!(resumed.mode, Mode::Scene);
+        assert_eq!(
+            resumed.scene.as_ref().unwrap().id,
+            dialog::SceneId::RecruitPaburo
+        );
+        assert_eq!(resumed.world.ledger.missions, 1);
+        assert_eq!(resumed.world.party, ["clare"]);
+    }
+
+    #[test]
+    fn result_without_recruitment_returns_to_world() {
+        let mut g = Game::new();
+        g.world = new_world();
+        g.finish_combat_id(false, "paburo-nest");
+        g.key(winit::keyboard::KeyCode::Escape, true);
+        assert_eq!(g.mode, Mode::World);
+        let saved = save::load_save().unwrap();
+        assert_eq!(saved.mode, Mode::World);
+        assert!(saved.scene.is_none());
+        assert!(saved.result_win.is_none());
     }
 
     #[test]

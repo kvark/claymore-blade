@@ -123,7 +123,8 @@ impl Game {
                             }
                             self.persist();
                         }
-                        Mode::Town | Mode::Codex | Mode::Result => {
+                        Mode::Result => self.dismiss_result(),
+                        Mode::Town | Mode::Codex => {
                             self.mode = Mode::World;
                             self.esc_arm = 0.0;
                             audio::music_island();
