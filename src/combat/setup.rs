@@ -241,6 +241,7 @@ pub fn create_battle(enc: &EncounterDef, party: &[String], seed: u32) -> CombatS
         id: enc.id.into(),
         title: enc.title.into(),
         seed,
+        hit_rng: None,
         turn: 0,
         round: 1,
         order,
