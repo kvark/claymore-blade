@@ -90,6 +90,18 @@ pub fn combat_bar() -> CombatBar {
     }
 }
 
+/// Shared geometry for the two-column skills popover.
+pub fn skill_panel(count: usize) -> Rect {
+    let h = 0.064 + count.div_ceil(2) as f32 * 0.079;
+    Rect::new(0.36, 0.825 - h, 0.60, h)
+}
+
+pub fn skill_row(index: usize, count: usize) -> Rect {
+    let panel = skill_panel(count);
+    Rect::new(panel.x + 0.013 + (index % 2) as f32 * 0.293,
+        panel.y + 0.047 + (index / 2) as f32 * 0.079, 0.281, 0.069)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

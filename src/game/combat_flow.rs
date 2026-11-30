@@ -5,7 +5,7 @@ use crate::audio;
 use crate::catalog;
 use crate::combat::{
     act, ai_beat, core_hex, current_unit, legal_moves, legal_targets, peek_enemy_tell, zone_for,
-    AiBeat, IntendedStrike, PlayerAction, Side,
+    can_use, raki_can_help, AiBeat, IntendedStrike, PlayerAction, Side,
 };
 use super::beats;
 use crate::dialog::{self, SceneId, SceneState};
@@ -18,7 +18,23 @@ impl Game {
     pub(super) fn click_combat(&mut self, nx: f32, ny: f32, screen: [f32; 2]) {
         let bar = hud::combat_bar();
         let open = self.combat_input_open();
-        if ny > bar.wait.y {
+        if open && self.ui.skills_open && !bar.slot.contains(nx, ny) {
+            let rows = self.skill_menu();
+            if let Some((id, ready)) = rows.iter().copied().enumerate().find_map(|(i, row)| {
+                hud::skill_row(i, rows.len()).contains(nx, ny).then_some(row)
+            }) {
+                if ready {
+                    self.select_skill(id);
+                } else {
+                    audio::error();
+                }
+            } else if !hud::skill_panel(rows.len()).contains(nx, ny) {
+                // Dismiss without letting this click move or attack.
+                self.ui.skills_open = false;
+            }
+            return;
+        }
+        if ny >= bar.wait.y {
             if bar.forfeit.contains(nx, ny) {
                 // FALL is a retreat, not a turn action: it stays live during
                 // enemy beats, like Esc-Esc flee.
@@ -44,8 +60,7 @@ impl Game {
             } else if bar.cut.contains(nx, ny) {
                 self.select_skill("cut");
             } else if bar.slot.contains(nx, ny) {
-                audio::click();
-                self.pick_skill_slot(4);
+                self.toggle_skill_menu();
             }
             return;
         }
@@ -92,6 +107,26 @@ impl Game {
         }
     }
 
+    pub fn skill_menu(&self) -> Vec<(&'static str, bool)> {
+        if !self.combat_input_open() {
+            return Vec::new();
+        }
+        let Some(combat) = self.combat.as_ref() else { return Vec::new() };
+        let Some(unit) = current_unit(combat) else { return Vec::new() };
+        let has_raki = raki_can_help(combat, &unit.id);
+        unit.skills.iter().filter_map(|id| catalog::skill(id))
+            .map(|skill| (skill.id, can_use(unit, skill, has_raki))).collect()
+    }
+
+    pub(super) fn toggle_skill_menu(&mut self) {
+        if !self.skill_menu().is_empty() {
+            self.ui.skills_open = !self.ui.skills_open;
+            self.ui.hover = None;
+            self.esc_arm = 0.0;
+            audio::click();
+        }
+    }
+
     pub(super) fn pick_skill_slot(&mut self, nth: usize) {
         if !self.combat_input_open() {
             return;
@@ -103,6 +138,7 @@ impl Game {
             return;
         };
         if let Some(id) = u.skills.get(nth) {
+            self.ui.skills_open = false;
             self.ui.selected_skill = Some(id.clone());
         } else {
             audio::error();
@@ -123,6 +159,8 @@ impl Game {
             return;
         }
         audio::click();
+        self.ui.skills_open = false;
+        self.ui.hover = None;
         self.ui.selected_skill = Some(id.into());
     }
 
@@ -133,6 +171,7 @@ impl Game {
         let Some(combat) = self.combat.as_ref() else {
             return;
         };
+        self.ui.skills_open = false;
         let before: Vec<(String, i32, bool, Axial, i32, i32)> = combat
             .units
             .iter()
@@ -1229,6 +1268,73 @@ mod tests {
     }
 
     #[test]
+    fn skills_button_uses_heal_through_board_targeting() {
+        let mut game = adjacent_yoma(false);
+        let combat = game.combat.as_mut().unwrap();
+        let clare = combat.units.iter_mut().find(|u| u.id == "clare").unwrap();
+        (clare.hp, clare.parts[0].hp, clare.ap, clare.yoki, clare.trans) = (2, 2, 4, 5, 53);
+        let target = core_hex(clare);
+        let screen = game.ui.screen;
+        let (x, y) = center(hud::combat_bar().slot);
+        game.click(x, y, screen);
+        let rows = game.skill_menu();
+        let heal = rows.iter().position(|(id, _)| *id == "knit").unwrap();
+        assert!(game.ui.skills_open);
+        assert!(game.preview_zone().is_empty(), "menu doesn't target board tiles");
+        assert!(!rows[heal].1);
+        let (hx, hy) = center(hud::skill_row(heal, rows.len()));
+        game.click(hx, hy, screen);
+        assert!(game.ui.skills_open && game.ui.selected_skill.is_none());
+
+        let clare = game.combat.as_mut().unwrap().units.iter_mut().find(|u| u.id == "clare").unwrap();
+        clare.yoki = 6;
+        game.click(hx, hy, screen);
+        assert!(!game.ui.skills_open);
+        assert_eq!(game.ui.selected_skill.as_deref(), Some("knit"));
+        assert_eq!(game.preview_zone(), vec![target]);
+        let [tx, ty] = game.hex_screen(target);
+        game.click(tx, ty, screen);
+        let clare = current_unit(game.combat.as_ref().unwrap()).unwrap();
+        assert_eq!((clare.hp, clare.ap, clare.yoki), (24, 3, 0));
+        assert!(game.ui.selected_skill.is_none());
+    }
+
+    #[test]
+    fn helen_can_select_stretching_without_a_fifth_skill() {
+        let mut game = adjacent_yoma(false);
+        let combat = game.combat.as_mut().unwrap();
+        let enc = catalog::encounter("paburo-nest").unwrap();
+        let party = create_battle(enc, &["helen".into()], 7);
+        let mut helen = party.units.into_iter().find(|u| u.id == "helen").unwrap();
+        (helen.ap, helen.trans, helen.yoki) = (2, 40, 8);
+        combat.order[0] = helen.id.clone();
+        combat.units[0] = helen;
+        let screen = game.ui.screen;
+        let (x, y) = center(hud::combat_bar().slot);
+        game.click(x, y, screen);
+        let rows = game.skill_menu();
+        assert_eq!(rows.len(), 4);
+        let i = rows.iter().position(|r| *r == ("stretch", true)).unwrap();
+        let (x, y) = center(hud::skill_row(i, rows.len()));
+        game.click(x, y, screen);
+        assert_eq!(game.ui.selected_skill.as_deref(), Some("stretch"));
+    }
+
+    #[test]
+    fn dismissing_menu_on_wait_does_not_spend_the_turn() {
+        let mut game = adjacent_yoma(false);
+        let screen = game.ui.screen;
+        let key = winit::keyboard::KeyCode::KeyK;
+        game.key(key, true);
+        game.key(key, false);
+        assert!(game.ui.skills_open);
+        let (x, y) = center(hud::combat_bar().wait);
+        game.click(x, y, screen);
+        assert!(!game.ui.skills_open);
+        assert!(game.combat_input_open(), "dismiss must not resolve Wait");
+    }
+
+    #[test]
     fn buttons_enabled_only_on_a_live_player_turn() {
         let game = adjacent_yoma(false);
         let combat = game.combat.as_ref().unwrap();
@@ -1266,7 +1372,7 @@ mod tests {
                     assert!(game.enemy_tell.is_some());
                     assert!(!game.combat_input_open(), "claw windup");
                 }
-                for key in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::KeyG] {
+                for key in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::KeyG, KeyCode::KeyK] {
                     game.key(key, true);
                     game.key(key, false);
                 }
@@ -1275,6 +1381,7 @@ mod tests {
                     game.click_combat(x, y, screen);
                 }
                 assert!(game.ui.selected_skill.is_none(), "{phase}: no skill picked");
+                assert!(!game.ui.skills_open, "{phase}: no skills menu");
                 assert_eq!(game.mode, Mode::Combat);
             }
             resolve_pending(&mut game);

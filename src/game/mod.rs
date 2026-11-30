@@ -35,6 +35,7 @@ pub enum Mode {
 #[derive(Clone, Debug)]
 pub struct Ui {
     pub selected_skill: Option<String>,
+    pub skills_open: bool,
     pub hover: Option<Axial>,
     pub pan: [f32; 2],
     pub zoom: f32,
@@ -49,6 +50,7 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             selected_skill: None,
+            skills_open: false,
             hover: None,
             pan: [0.0, 0.0],
             zoom: 1.05,
@@ -692,7 +694,7 @@ mod tests {
             .as_ref()
             .and_then(|c| c.units.iter().find(|u| u.id == "clare"))
             .and_then(|u| u.skills.get(4).map(|s| s.as_str()));
-        assert_eq!(slot, Some("flash"), "Clare skill[4] is the bar.slot chip");
+        assert_eq!(slot, Some("flash"), "Clare skill[4] is the quick shortcut");
         g.key(winit::keyboard::KeyCode::Digit3, true);
         assert_eq!(
             g.ui.selected_skill.as_deref(),

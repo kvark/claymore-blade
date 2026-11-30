@@ -212,35 +212,17 @@ impl Renderer {
         self.ink_btn(&mut rc, bar.raise, "RAISE", false, false, false, live, w, h);
         self.ink_btn(&mut rc, bar.guard, "GUARD", sel == Some("guard"), false, false, live, w, h);
         self.ink_btn(&mut rc, bar.cut, "CUT", sel == Some("cut"), false, false, live, w, h);
-        // Enemy beats show the next party member's slot (dimmed), not the
-        // yoma's own unlabeled skill ('?').
-        let slot_unit = current_unit(combat).filter(|u| u.side == Side::Player).or_else(|| next_party_unit(combat));
-        let slot_id = slot_unit
-            .and_then(|u| u.skills.get(4))
-            .map(|s| s.as_str());
-        let slot_label = slot_id
-            .map(|s| s.to_ascii_uppercase())
-            .unwrap_or_else(|| "—".into());
-        let slot_hot = match (sel, slot_id) {
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-            _ => false,
-        };
-        let slot_ready = match (
-            slot_unit,
-            slot_id.and_then(|id| crate::catalog::skill(id)),
-        ) {
-            (Some(u), Some(skill)) => skill_slot_ready(u.trans, skill.trans),
-            _ => false,
-        };
-        // Blood tick = the trans gate is open; a locked slot keeps a bare plate.
-        self.ink_btn(&mut rc, bar.slot, &slot_label, slot_hot, slot_ready, false, live, w, h);
+        self.ink_btn(&mut rc, bar.slot, "SKILLS", game.ui.skills_open, false, false, live, w, h);
         // FALL stays lit: forfeit is a retreat, not a turn action, and it is
         // accepted during enemy beats (like Esc-Esc flee).
         self.ink_btn(&mut rc, bar.forfeit, "FALL", false, false, true, true, w, h);
-        let keys = ["space", "1", "2", "3"];
+        let keys = ["space", "1", "2"];
         for (k, r) in keys.iter().zip(key_hint_rects(&bar)) {
             self.prompt_state(&mut rc, &format!("kenney/prompt/{k}.png"), r[0], r[1], r[2], live);
         }
+        let [kx, ky, kw, kh] = key_hint_rects(&bar)[3];
+        self.text_tint(&mut rc, "K", kx + kw * 0.3, ky + kh * 0.15, kh * 0.55,
+            if live { ASH_TYPE } else { DISABLED_TYPE });
         if !live && combat.over.is_none() {
             // Enemy phase caption over the dimmed row, plus the fast-forward hint.
             let ff = game.fast_forwarding();
@@ -272,6 +254,29 @@ impl Renderer {
             );
         }
         self.draw_fx(&mut rc, game);
+        if live && game.ui.skills_open {
+            let rows = game.skill_menu();
+            let count = rows.len();
+            let plate = hud::skill_panel(count);
+            self.rect(&mut rc, plate.pos(), chrome::INK);
+            self.steel_frame(&mut rc, plate.pos(), w, h);
+            let actor = current_unit(combat).expect("live combat actor");
+            let header = format!("{}  /  {} AP  {} YOKI  BAR {}", actor.name, actor.ap, actor.yoki, actor.trans);
+            self.text_tint(&mut rc, &header, plate.x + 0.015, plate.y + 0.013,
+                crate::font::fit(&header, 0.025, plate.w - 0.03), ASH_TYPE);
+            for (i, (id, ready)) in rows.into_iter().enumerate() {
+                let skill = crate::catalog::skill(id).expect("catalog skill");
+                let row = hud::skill_row(i, count);
+                self.ink_btn(&mut rc, row, "", sel == Some(id), false, false, ready, w, h);
+                let x = row.x + 0.016;
+                let tint = if ready { ASH_TYPE } else { [0.56, 0.52, 0.49, 1.0] };
+                self.text_tint(&mut rc, skill.name, x, row.y + 0.008,
+                    crate::font::fit(skill.name, 0.026, row.w - 0.032), tint);
+                let cost = format!("{} AP  {} YOKI  BAR {}", skill.ap, skill.yoki, skill.trans);
+                self.text_tint(&mut rc, &cost, x, row.y + 0.041,
+                    crate::font::fit(&cost, 0.017, row.w - 0.032), tint);
+            }
+        }
     }
 
     /// Anime cut-in (claw: blood-ink, FLASH: pale yoki glare): vignette + letterbox bar, and horizontal
@@ -399,18 +404,7 @@ impl Renderer {
 /// the steel frame and scuff band (a dim ink button, not a lighter grey slab).
 pub(crate) const DISABLED_VEIL: [f32; 4] = [chrome::INK[0], chrome::INK[1], chrome::INK[2], 0.55];
 
-/// Next living party member in turn order from the current beat (wrapping)
-/// who owns a slot skill (Clare's FLASH), else the next party member.
-pub(crate) fn next_party_unit(combat: &crate::combat::CombatState) -> Option<&crate::combat::Unit> {
-    let n = combat.order.len();
-    let party = (0..n).filter_map(|i| {
-        let id = &combat.order[(combat.turn + i) % n];
-        combat.units.iter().find(|u| u.id == *id && !u.dead && u.side == Side::Player)
-    });
-    party.clone().find(|u| u.skills.get(4).is_some()).or_else(|| party.clone().next())
-}
-
-/// Key-hint chips `[x, y, w, h]` over WAIT / CUT / GUARD / slot (SPACE, 1, 2, 3).
+/// Key-hint chips `[x, y, w, h]` over WAIT / CUT / GUARD / SKILLS (SPACE, 1, 2, K).
 pub(crate) fn key_hint_rects(bar: &hud::CombatBar) -> [[f32; 4]; 4] {
     let y = bar.wait.y - 0.028;
     [
@@ -422,7 +416,7 @@ pub(crate) fn key_hint_rects(bar: &hud::CombatBar) -> [[f32; 4]; 4] {
 }
 
 /// Combat log line: right of the slot's key hint up to FALL's right edge,
-/// clipped to whole glyphs (it ran under the '3' chip). `(x, y, glyph_h, text)`.
+/// clipped to whole glyphs (it ran under the Skills hint). `(x, y, glyph_h, text)`.
 pub(crate) fn log_line(text: &str, bar: &hud::CombatBar) -> (f32, f32, f32, String) {
     const GLYPH_H: f32 = 0.011;
     let k = key_hint_rects(bar)[3];
@@ -528,12 +522,6 @@ pub(crate) fn unit_card(button_y: f32) -> UnitCard {
     }
 }
 
-/// Skill slot plate lights when unit trans meets the skill's gate (Flash ≥40).
-pub(crate) fn skill_slot_ready(unit_trans: i32, skill_trans: i32) -> bool {
-    unit_trans >= skill_trans
-}
-
-
 /// Living initiative queue starting at `turn` (wraps). Current actor first; dead skipped.
 pub(crate) fn queue_ids(order: &[String], turn: usize, units: &[crate::combat::Unit]) -> Vec<String> {
     if order.is_empty() {
@@ -597,7 +585,7 @@ pub(crate) fn mesh_hp_bar(cx: f32, cy: f32, bar_w: f32) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::{
-        board_portrait_rect, mesh_hp_bar, portrait_hp_bar, queue_chip_label, queue_ids, skill_slot_ready, trans_band,
+        board_portrait_rect, mesh_hp_bar, portrait_hp_bar, queue_chip_label, queue_ids, trans_band,
         trans_fill_tint, trans_meter_label, trans_meter_label_y, unit_card,
     };
 
@@ -631,16 +619,6 @@ mod tests {
         assert!(v[0] <= super::chrome::INK[0] + 1e-6 && v[1] <= super::chrome::INK[1] + 1e-6 && v[3] < 0.8);
     }
 
-    #[test]
-    fn enemy_beats_show_the_next_party_slot() {
-        use crate::combat::create_battle;
-        let mut c = create_battle(crate::catalog::encounter("paburo-nest").unwrap(), &["clare".into(), "raki".into()], 7);
-        let yoma = c.order.iter().position(|id| c.units.iter().any(|u| u.id == *id && u.side == Side::Enemy)).unwrap();
-        c.turn = yoma;
-        let u = super::next_party_unit(&c).expect("party");
-        assert_eq!(u.side, Side::Player);
-        assert_eq!(u.skills.get(4).map(|s| s.to_ascii_uppercase()).as_deref(), Some("FLASH"));
-    }
     use crate::combat::{Side, Stats, Unit};
     use crate::hex::Axial;
 
@@ -808,13 +786,6 @@ mod tests {
             "label y={y} must clear button tops at {button_y}"
         );
         assert!(y > button_y - 0.08, "label should stay on the combat panel strip");
-    }
-
-    #[test]
-    fn flash_slot_ready_at_gate_40() {
-        assert!(!skill_slot_ready(39, 40));
-        assert!(skill_slot_ready(40, 40));
-        assert!(skill_slot_ready(53, 40));
     }
 
     #[test]
