@@ -148,6 +148,7 @@ impl Renderer {
     }
 
     pub fn destroy(&mut self, context: &gpu::Context) {
+        context.destroy_buffer(self.kit);
         context.destroy_texture_view(self.depth_view);
         context.destroy_texture(self.depth);
         context.destroy_texture_view(self.white.view);

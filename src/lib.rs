@@ -20,6 +20,7 @@ pub mod iso;
 pub mod prism;
 pub mod rng;
 pub mod skel;
+pub mod terrain;
 pub mod world;
 
 pub use app::run;

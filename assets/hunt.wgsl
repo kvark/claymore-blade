@@ -42,8 +42,9 @@ struct VSOut {
     @location(4) local: vec4<f32>,
     // Per-draw rim (rgb, strength) for the per-pixel silhouette edge.
     @location(5) rim: vec4<f32>,
-    // C4: offset from the torch in pool radii (xy) + strength (z; 0 = off).
-    @location(6) torch: vec3<f32>,
+    // C4: offset from the torch in pool radii (xy) + strength (z; 0 = off);
+    // w: biome (BIOME_*), from globals so fs_main stays uniform-free.
+    @location(6) torch: vec4<f32>,
     // Screen position in NDC for the vignette.
     @location(7) ndc: vec2<f32>,
 };
@@ -58,7 +59,20 @@ const MAT_ROCK: f32 = 6.0;
 // Ink hull: a fighter redrawn black, pushed out along its screen-space normal
 // by `mat.y` px and back by `mat.z` depth, so only a thin contour survives.
 const MAT_INK: f32 = 7.0;
+// Terrain kit (crate::terrain / gpu::backdrop): bark, leaves, the painted
+// backdrop behind the board and full-screen weather in front of it.
+const MAT_BARK: f32 = 8.0;
+const MAT_LEAF: f32 = 9.0;
+const MAT_SKY: f32 = 10.0;
+const MAT_WEATHER: f32 = 11.0;
+// Biome (globals.screen.w): forest is 0.
+const BIOME_RUINS: f32 = 1.0;
+const BIOME_SNOW: f32 = 2.0;
 const FOG: vec3<f32> = vec3<f32>(0.010, 0.011, 0.014);
+// Pieta night: the mist is cold blue, not black, so snow fades into it.
+const FOG_SNOW: vec3<f32> = vec3<f32>(0.030, 0.036, 0.052);
+const SNOW_LIT: vec3<f32> = vec3<f32>(0.80, 0.85, 0.93);
+const SNOW_SHADOW: vec3<f32> = vec3<f32>(0.40, 0.48, 0.66);
 // C1 grade (Madhouse anime): cold blue-gray shadows, desaturated moss, with
 // blood red the one hue that keeps its chroma. Only the 3D scene runs this;
 // the flat HUD, hex overlays, markers and cut-ins are untouched.
@@ -190,8 +204,33 @@ fn vs_main(v: Vertex) -> VSOut {
     o.mat = locals.mat;
     o.local = vec4<f32>(v.pos, 0.0);
     o.rim = rim;
-    o.torch = vec3<f32>((p.xz - globals.torch.xy) / max(globals.torch.z, 0.001), globals.torch.w);
+    o.torch = vec4<f32>((p.xz - globals.torch.xy) / max(globals.torch.z, 0.001), globals.torch.w, globals.screen.w);
     o.ndc = vec2<f32>(ndc_x, ndc_y);
+    if (locals.mat.x > MAT_SKY - 0.5) {
+        // Full-screen layers on the unit prism's top face (radius 1.7 covers
+        // NDC; the side faces collapse to zero area). The backdrop sits just in
+        // front of the far floor, the weather in front of everything 3D.
+        let q = v.pos.xz * 1.7;
+        var zs = 0.999;
+        if (locals.mat.x > MAT_WEATHER - 0.5) {
+            zs = 0.0005;
+        }
+        o.clip = vec4<f32>(q, zs, 1.0);
+        o.ndc = q;
+        // Board centre on screen and the NDC height of its far edge: the
+        // horizon rides just above it and the layers slide with pan / zoom.
+        let c = globals.depth_origin_scale.xyz;
+        let zoom = globals.origin_zoom.z;
+        let cx = globals.origin_zoom.x + (c.x - c.z) * 0.8660254 * zoom;
+        let cy = globals.origin_zoom.y + (c.x + c.z) * 0.5 * zoom;
+        let top = cy - locals.mat.z * locals.mat.w * 0.62 * zoom;
+        o.rel = vec4<f32>(
+            cx / max(globals.screen.x, 1.0) * 2.0 - 1.0,
+            1.0 - top / max(globals.screen.y, 1.0) * 2.0,
+            zoom,
+            globals.screen.z,
+        );
+    }
     return o;
 }
 
@@ -218,25 +257,49 @@ fn fbm(p: vec2<f32>) -> f32 {
 
 // Albedo multiplier for a terrain top face; the CPU tint (incl. occupancy)
 // stays the base hue, so move / threat / hover read through the texture.
-fn terrain_top(kind: f32, uv: vec2<f32>, t: f32) -> vec3<f32> {
+fn terrain_top(kind: f32, uv: vec2<f32>, t: f32, biome: f32) -> vec3<f32> {
     let n = fbm(uv * 2.6);
     let fine = vnoise(uv * 11.0);
+    // Forest roots: thin ridges of a slow noise, read as dark wandering lines.
+    let root = 1.0 - smoothstep(0.0, 0.045, abs(fbm(uv * 1.3 + 3.0) - 0.5));
+    let ruins = step(BIOME_RUINS - 0.5, biome) * (1.0 - step(BIOME_SNOW - 0.5, biome));
+    let forest = 1.0 - step(BIOME_RUINS - 0.5, biome);
     if (kind < MAT_MUD - 0.5) {
         // Moss: clumps of lighter growth over dark root mats, fine speckle.
         let clump = smoothstep(0.35, 0.75, n);
-        return mix(vec3<f32>(0.55, 0.62, 0.50), vec3<f32>(1.25, 1.30, 1.05), clump) * (0.82 + 0.3 * fine);
+        var m = mix(vec3<f32>(0.55, 0.62, 0.50), vec3<f32>(1.25, 1.30, 1.05), clump) * (0.82 + 0.3 * fine);
+        // Forest: roots and red-brown leaf litter over the moss.
+        let litter = step(0.86, vnoise(uv * 13.0 + 7.0)) * forest;
+        m = mix(m, vec3<f32>(2.2, 0.85, 0.9), litter * 0.6);
+        m = mix(m, vec3<f32>(1.3, 0.45, 0.5), root * forest * 0.85);
+        // Ruins: dry grass split by sunken grey pavers.
+        let paver = smoothstep(0.6, 0.64, fbm(uv * 1.1 + 11.0)) * ruins;
+        let dry = mix(m, m * vec3<f32>(1.5, 0.95, 0.9), ruins);
+        let joint = 1.0 - smoothstep(0.0, 0.05, abs(fract(uv.x * 1.7 + floor(uv.y * 1.7) * 0.5) - 0.5) - 0.42);
+        let slab = vec3<f32>(2.5, 1.35, 3.6) * (0.75 + 0.4 * fine) * (1.0 - 0.6 * joint);
+        return mix(dry, slab, paver);
     }
     if (kind < MAT_STONE - 0.5) {
         // Mud: churned earth, dark wet puddles with a faint sheen.
         let wet = smoothstep(0.58, 0.68, n);
         let base = vec3<f32>(0.75 + 0.45 * fine);
-        return mix(base, vec3<f32>(0.42, 0.40, 0.44), wet) + vec3<f32>(0.10) * wet * fine;
+        let mud = mix(base, vec3<f32>(0.42, 0.40, 0.44), wet) + vec3<f32>(0.10) * wet * fine;
+        return mix(mud, mud * 0.45, root * forest);
     }
     if (kind < MAT_WATER - 0.5) {
-        // Stone: worn flagstones split by dark cracks.
+        // Stone: laid flags in staggered courses, each its own shade, with
+        // dark joints (moss-filled in the forest) and hairline cracks.
+        let fu = uv * vec2<f32>(1.5, 2.1);
+        let row = floor(fu.y);
+        let cell = vec2<f32>(floor(fu.x + row * 0.5), row);
+        let g = fract(vec2<f32>(fu.x + row * 0.5, fu.y));
+        let e = min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y));
+        let joint = 1.0 - smoothstep(0.03, 0.07, e);
         let crack = 1.0 - smoothstep(0.0, 0.05, abs(vnoise(uv * 3.2 + 5.0) - 0.5));
-        let slab = 0.78 + 0.35 * n + 0.12 * fine;
-        return vec3<f32>(slab * (1.0 - 0.65 * crack));
+        let slab = (0.62 + 0.55 * hash2(cell * 7.1)) * (0.85 + 0.25 * n) + 0.12 * fine;
+        var m = vec3<f32>(slab * (1.0 - 0.45 * crack));
+        let fill = mix(vec3<f32>(0.25), vec3<f32>(0.25, 0.42, 0.22), forest);
+        return mix(m, fill, joint);
     }
     // Water: still black pool with slow ripples catching the light.
     let ripple = sin(uv.x * 7.0 + uv.y * 3.0 + n * 6.0 + t * 1.3) * 0.5 + 0.5;
@@ -269,8 +332,14 @@ fn surface(v: VSOut) -> vec4<f32> {
     // rims (Clare) go cold silver, warm / blood rims keep their hue.
     let edge = 1.0 - abs(dot(normalize(v.normal), VIEW));
     let fw_edge = fwidth(edge);
-    if (kind > MAT_INK - 0.5) {
+    if (abs(kind - MAT_INK) < 0.5) {
         return vec4<f32>(INK, 1.0);
+    }
+    if (kind > MAT_WEATHER - 0.5) {
+        return snowfall(v);
+    }
+    if (kind > MAT_SKY - 0.5) {
+        return backdrop(v);
     }
     if (kind < 0.5) {
         let rim_hi = max(v.rim.r, max(v.rim.g, v.rim.b));
@@ -299,6 +368,9 @@ fn surface(v: VSOut) -> vec4<f32> {
     // Ground fog: the lit clearing fades into mist a few tiles past the dais.
     let mist = vnoise(v.rel.xz * 0.35 + vec2<f32>(v.rel.w * 0.05, v.rel.w * 0.02));
     let fog = clamp(smoothstep(radius + 1.0, radius + 9.0, dist) + (mist - 0.5) * 0.35, 0.0, 1.0);
+    let biome = v.torch.w;
+    let snowy = step(BIOME_SNOW - 0.5, biome);
+    let fogc = mix(FOG, FOG_SNOW, snowy);
     if (kind > MAT_GROUND - 0.5 && kind < MAT_ROCK - 0.5) {
         // Nest floor: dark loam with moss and pale bone grit, lit only near
         // the board (lamp pool) and swallowed by fog beyond.
@@ -307,24 +379,46 @@ fn surface(v: VSOut) -> vec4<f32> {
         let grit = step(0.93, vnoise(v.rel.xz * 9.0));
         var alb = mix(vec3<f32>(0.026, 0.021, 0.017), vec3<f32>(0.016, 0.026, 0.012), moss) * (0.6 + 0.8 * n);
         alb += vec3<f32>(0.03, 0.028, 0.025) * grit;
+        let root = 1.0 - smoothstep(0.0, 0.04, abs(fbm(v.rel.xz * 0.5 + 3.0) - 0.5));
+        if (biome < BIOME_RUINS - 0.5) {
+            alb = mix(alb, vec3<f32>(0.006, 0.005, 0.004), root * 0.8);
+        } else if (biome < BIOME_SNOW - 0.5) {
+            // Ruins: pale dust and broken flag fragments around the board.
+            let frag = smoothstep(0.62, 0.66, fbm(v.rel.xz * 0.7 + 21.0));
+            alb = mix(alb * vec3<f32>(1.3, 1.2, 1.1), vec3<f32>(0.06, 0.058, 0.056) * (0.8 + 0.4 * grit), frag);
+        } else {
+            // Snow: wind-carved drifts, blue in the hollows.
+            let drift = smoothstep(0.3, 0.75, fbm(v.rel.xz * 0.45 + vec2<f32>(5.0, 1.0)));
+            alb = mix(SNOW_SHADOW * 0.16, SNOW_LIT * 0.22, drift) * (0.9 + 0.2 * n);
+        }
         let pool = 1.0 - smoothstep(radius * 0.6, radius + 6.0, dist);
         let lit = alb * (0.35 + 2.0 * pool);
-        return vec4<f32>(grade(mix(lit, FOG, fog), 0.55), 1.0);
+        return vec4<f32>(grade(mix(lit, fogc, fog), 0.55), 1.0);
     }
     var m: vec3<f32>;
-    if (kind > MAT_ROCK - 0.5) {
-        // Dais / boulders: rough dark stone, strata on the sides.
+    let prop = kind > MAT_ROCK - 0.5;
+    if (kind > MAT_LEAF - 0.5) {
+        // Leaves: inky mass with a few lit clumps on top, black underneath.
+        let n = fbm(vec2<f32>(v.rel.x - v.rel.z, v.rel.y * 1.4) * 2.4 + uv);
+        let top = clamp(v.normal.y * 0.5 + 0.5, 0.0, 1.0);
+        m = mix(vec3<f32>(0.45), vec3<f32>(1.7, 1.8, 1.4), smoothstep(0.5, 0.78, n) * top) * (0.35 + 0.75 * top);
+    } else if (kind > MAT_BARK - 0.5) {
+        // Bark: vertical furrows.
+        let streak = vnoise(vec2<f32>((v.rel.x - v.rel.z) * 10.0, v.rel.y * 1.1));
+        m = vec3<f32>(0.5 + 0.9 * streak * streak);
+    } else if (prop) {
+        // Plinths / kit stone: rough dark stone, strata on the sides.
         let n = fbm(vec2<f32>(v.rel.x + v.rel.z, v.rel.y * 3.0) * 1.7 + uv);
         m = vec3<f32>(0.65 + 0.6 * n);
     } else if (v.normal.y > 0.5) {
-        m = terrain_top(kind, uv, v.rel.w);
+        m = terrain_top(kind, uv, v.rel.w, biome);
     } else {
         // Tile sides: packed earth strata under every terrain kind.
         let n = vnoise(vec2<f32>(v.rel.x + v.rel.z, v.rel.y * 9.0) * 2.0);
         m = vec3<f32>(0.62, 0.55, 0.50) * (0.7 + 0.5 * n);
     }
     var ink: f32;
-    if (v.mat.y < -0.5) {
+    if (v.mat.y < -0.5 || prop) {
         ink = 0.0; // under-tile plinth: plain shadow in the gaps, no hatching
     } else if (v.normal.y > 0.5) {
         ink = ink_line(hex_d, fw_hex);
@@ -332,10 +426,170 @@ fn surface(v: VSOut) -> vec4<f32> {
         ink = ink_line(top_d, fw_top);
     }
     var c = mix(grade(v.color.xyz * m, 0.55), INK, ink * 0.9);
-    if (kind > MAT_ROCK - 0.5) {
-        c = mix(c, FOG, fog);
+    if (snowy > 0.5 && v.mat.y > -0.5) {
+        c = snow_cover(c, v, kind, uv, prop, top_d);
+    }
+    if (prop) {
+        c = mix(c, fogc, fog);
     }
     return vec4<f32>(c, 1.0);
+}
+
+// Pieta snow over a lit tile / prop: deep drifts on grass, a dusting on
+// flags and props (up-facing only), none on water; committed-threat red and
+// the hover / move tints still show through.
+fn snow_cover(c: vec3<f32>, v: VSOut, kind: f32, uv: vec2<f32>, prop: bool, top_d: f32) -> vec3<f32> {
+    let n = fbm(uv * 1.7 + 4.0);
+    let up = clamp(v.normal.y, 0.0, 1.0);
+    var cov: f32;
+    if (prop) {
+        cov = smoothstep(0.35, 0.8, up) * (0.55 + 0.5 * n);
+    } else if (v.normal.y < 0.5) {
+        cov = (1.0 - smoothstep(0.04, 0.1, top_d)) * 0.8; // drift lip over the tile edge
+    } else if (kind < MAT_MUD - 0.5) {
+        cov = 0.72 + 0.25 * smoothstep(0.3, 0.6, n);
+    } else if (kind < MAT_STONE - 0.5) {
+        cov = 0.25 + 0.3 * smoothstep(0.5, 0.8, n); // trampled slush
+    } else if (kind < MAT_WATER - 0.5) {
+        cov = 0.35 + 0.45 * smoothstep(0.45, 0.75, n);
+    } else {
+        cov = 0.0; // black water / thin ice
+    }
+    let red = clamp((v.color.r - max(v.color.g, v.color.b)) / max(v.color.r, 0.001), 0.0, 1.0);
+    cov = cov * (1.0 - smoothstep(0.45, 0.7, red));
+    let tint_luma = select(0.15, 0.27, kind > MAT_STONE - 0.5 && kind < MAT_WATER - 0.5);
+    if (!prop && v.color.w > tint_luma) {
+        cov = cov * 0.5;
+    }
+    let shade = clamp(dot(v.color.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(v.color.w, 0.002), 0.0, 2.5);
+    let snow = mix(SNOW_SHADOW, SNOW_LIT, smoothstep(0.25, 0.7, n)) * shade * 0.42;
+    return mix(c, grade(snow, 0.55), cov);
+}
+
+fn ridge(x: f32, seed: f32, freq: f32) -> f32 {
+    let a = vnoise(vec2<f32>(x * freq, seed));
+    let b = vnoise(vec2<f32>(x * freq * 2.7, seed + 5.0));
+    let d = vnoise(vec2<f32>(x * freq * 7.3, seed + 9.0));
+    return a * 0.62 + b * 0.28 + d * 0.1;
+}
+
+// 1 under the silhouette edge y = h, anti-aliased over about a pixel.
+fn under(y: f32, h: f32) -> f32 {
+    return 1.0 - smoothstep(h - 0.002, h + 0.002, y);
+}
+
+// Painted backdrop (C1 anime matte + C4 ink): a cold sky with a moon haze,
+// a far ridge, a mist band, a near silhouette per biome (forest line,
+// ruined keep, Pieta's roofs) and drifting mist, dithered into the floor.
+fn backdrop(v: VSOut) -> vec4<f32> {
+    let biome = v.torch.w;
+    let snow = step(BIOME_SNOW - 0.5, biome);
+    let ruins = step(BIOME_RUINS - 0.5, biome) * (1.0 - snow);
+    let forest = 1.0 - step(BIOME_RUINS - 0.5, biome);
+    let t = v.rel.w;
+    let p = v.ndc;
+    let base = clamp(v.rel.y + 0.04, -0.2, 0.7);
+    let yawk = v.mat.y * 1.37;
+    let pan = v.rel.x;
+    // Sky: cold haze at the horizon to near-black at the top.
+    var col = mix(vec3<f32>(0.060, 0.070, 0.095), vec3<f32>(0.008, 0.009, 0.016), smoothstep(base, base + 0.7, p.y));
+    col = mix(col, col * vec3<f32>(0.9, 0.95, 1.25) + vec3<f32>(0.01, 0.012, 0.02), snow);
+    let moon = vec2<f32>(0.42 + pan * 0.05 + fract(yawk * 0.13) * 0.4 - 0.2, base + 0.42);
+    let md = length((p - moon) * vec2<f32>(1.6, 1.0));
+    col += vec3<f32>(0.09, 0.10, 0.12) * exp(-md * 3.2);
+    col = mix(col, vec3<f32>(0.62, 0.64, 0.66), (1.0 - smoothstep(0.052, 0.058, md)) * (1.0 - ruins * 0.6));
+    // Far ridge: mountains (snowy peaks in the north).
+    let x1 = p.x + pan * 0.15 + yawk * 0.37;
+    let rf = ridge(x1, 3.0 + v.mat.y, 1.4);
+    let far_h = base + 0.08 + 0.26 * rf * rf;
+    let far = under(p.y, far_h);
+    var far_c = mix(vec3<f32>(0.040, 0.048, 0.064), vec3<f32>(0.060, 0.058, 0.064), ruins);
+    let cap = smoothstep(far_h - 0.06, far_h - 0.01, p.y) * smoothstep(0.35, 0.6, rf + 0.3 * vnoise(vec2<f32>(x1 * 30.0, p.y * 40.0)));
+    far_c = mix(far_c, mix(vec3<f32>(0.10, 0.12, 0.16), vec3<f32>(0.32, 0.36, 0.45), cap), snow);
+    col = mix(col, far_c, far);
+    // Mist band in front of the ridge.
+    let mist_col = mix(vec3<f32>(0.075, 0.085, 0.10), vec3<f32>(0.11, 0.13, 0.17), snow);
+    let band = exp(-pow((p.y - base - 0.07) / 0.05, 2.0)) * (0.45 + 0.55 * vnoise(vec2<f32>(x1 * 3.0 + t * 0.03, 1.0)));
+    col = mix(col, mist_col, band * 0.75);
+    // Near silhouette, faster parallax.
+    let x2 = p.x + pan * 0.4 + yawk * 0.81;
+    var near_h = base;
+    var lit = 0.0;
+    // Forest line: ragged pine spikes over a canopy mass.
+    let tc = floor(x2 * 26.0);
+    let tf = fract(x2 * 26.0);
+    let th = 0.03 + 0.08 * hash2(vec2<f32>(tc, 3.0));
+    let pine = th * max(1.0 - abs(tf - 0.5) * 2.4, 0.0);
+    let canopy = 0.035 + 0.03 * vnoise(vec2<f32>(x2 * 9.0, 2.0)) + 0.012 * vnoise(vec2<f32>(x2 * 60.0, 4.0));
+    let forest_h = base + max(pine, canopy);
+    // Ruined keep: blocky walls, towers with crenels, one spire.
+    let kc = floor(x2 * 5.0);
+    let kf = fract(x2 * 5.0);
+    let kh = hash2(vec2<f32>(kc, 9.0));
+    var keep = 0.02 + 0.05 * kh + 0.008 * step(0.5, fract(x2 * 70.0));
+    let tower = step(0.55, kh) * step(abs(kf - 0.5), 0.12);
+    keep = keep + tower * (0.1 + 0.08 * kh);
+    let spire = step(0.8, kh) * max(0.12 - abs(kf - 0.5) * 1.6, 0.0) * 1.5;
+    keep = max(keep, keep * tower + spire + tower * 0.18);
+    let gap = step(0.86, hash2(vec2<f32>(floor(x2 * 23.0), 5.0))) * 0.035; // broken stretches
+    let ruins_h = base + max(keep - gap, 0.012);
+    // Pieta: gabled roofs, a few spires, warm windows, snow on the ridges.
+    let hc = floor(x2 * 16.0);
+    let hf = fract(x2 * 16.0);
+    let hh = hash2(vec2<f32>(hc, 11.0));
+    let wall_h = 0.025 + 0.025 * hh;
+    let roof = wall_h + 0.04 * max(1.0 - abs(hf - 0.5) * 2.0, 0.0);
+    let steeple = step(0.86, hh) * max(0.16 - abs(hf - 0.5) * 1.2, 0.0);
+    let town_h = base + max(roof, wall_h + steeple);
+    near_h = forest_h * forest + ruins_h * ruins + town_h * snow;
+    let near = under(p.y, near_h);
+    var near_c = vec3<f32>(0.010, 0.012, 0.016);
+    // Snow on roofs and spires; warm windows below the eaves.
+    let roof_snow = smoothstep(near_h - 0.014, near_h - 0.004, p.y) * snow;
+    near_c = mix(near_c, vec3<f32>(0.26, 0.29, 0.36), roof_snow);
+    let win = step(0.78, hash2(floor(vec2<f32>(x2 * 90.0, p.y * 110.0))))
+        * step(abs(fract(x2 * 90.0) - 0.5), 0.25) * step(abs(fract(p.y * 110.0) - 0.5), 0.3)
+        * step(p.y, base + wall_h - 0.008) * step(base + 0.004, p.y) * snow;
+    near_c = mix(near_c, vec3<f32>(0.55, 0.33, 0.13), win);
+    col = mix(col, near_c, near);
+    // Low mist drifting over the near silhouette's feet.
+    let low = exp(-pow((p.y - base + 0.02) / 0.045, 2.0)) * (0.35 + 0.65 * vnoise(vec2<f32>(x2 * 2.2 - t * 0.05, 7.0)));
+    col = mix(col, mist_col * 0.8, low * 0.8);
+    // Dither into the floor below the horizon.
+    let alpha = smoothstep(base - 0.22, base - 0.03, p.y);
+    if (alpha < hash2(v.clip.xy)) {
+        discard;
+    }
+    return vec4<f32>(col, 1.0);
+}
+
+// Falling snow: three depths of flakes in screen pixels, drifting on a slow
+// wind; opaque dots (no blending in the hunt pipeline), edges dithered.
+fn snowfall(v: VSOut) -> vec4<f32> {
+    let t = v.rel.w;
+    var hit = 0.0;
+    var shade = 0.0;
+    for (var i = 0; i < 3; i = i + 1) {
+        let fi = f32(i);
+        let cell = 46.0 - fi * 12.0;
+        let speed = 20.0 + fi * 24.0;
+        let drift = sin(t * 0.6 + fi * 2.1) * 12.0 + t * (5.0 + fi * 4.0);
+        let q = (v.clip.xy - vec2<f32>(drift, t * speed)) / cell;
+        let id = floor(q);
+        let f = fract(q) - 0.5;
+        let off = vec2<f32>(hash2(id + 7.0 + fi), hash2(id + 13.0 + fi)) - 0.5;
+        let d = length((f - off * 0.6) * cell);
+        let r = 0.7 + fi * 0.6;
+        let on = step(hash2(id + fi * 31.0), 0.3) * (1.0 - smoothstep(r - 0.6, r + 0.6, d));
+        if (on > hit) {
+            hit = on;
+            shade = 0.5 + fi * 0.22;
+        }
+    }
+    if (hit < 0.15 + 0.7 * hash2(v.clip.xy + vec2<f32>(t, 0.0))) {
+        discard;
+    }
+    return vec4<f32>(SNOW_LIT * shade, 1.0);
 }
 
 // C4 torch pool + vignette over the graded scene (combat only: torch.z).
@@ -354,8 +608,13 @@ fn c4_light(c: vec3<f32>, v: VSOut, fighter: bool) -> vec3<f32> {
 @fragment
 fn fs_main(v: VSOut) -> @location(0) vec4<f32> {
     let c = surface(v);
-    if (v.mat.x > MAT_INK - 0.5) {
+    if (abs(v.mat.x - MAT_INK) < 0.5 || v.mat.x > MAT_WEATHER - 0.5) {
         return c;
+    }
+    if (v.mat.x > MAT_SKY - 0.5) {
+        // Backdrop: the vignette only; the torch pool lights the board.
+        let r = length(v.ndc * vec2<f32>(0.9, 1.0) - vec2<f32>(0.0, 0.1));
+        return vec4<f32>(c.xyz * (1.0 - VIG_STRENGTH * 0.7 * smoothstep(VIG_IN, VIG_OUT, r)), 1.0);
     }
     return vec4<f32>(c4_light(c.xyz, v, v.mat.x < 0.5), 1.0);
 }

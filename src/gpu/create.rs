@@ -132,6 +132,14 @@ impl Renderer {
             min_filter: gpu::FilterMode::Nearest,
             ..Default::default()
         });
+        let kit_mesh = crate::terrain::kit();
+        // Struct update from a prism vertex: static, unskinned, plain.
+        let kit_verts: Vec<MeshVertex> = kit_mesh
+            .verts
+            .iter()
+            .map(|&(pos, normal)| MeshVertex { pos, normal, ..verts[0] })
+            .collect();
+        let kit = upload_slice(context, "terrain-kit", &kit_verts);
         let white = upload_rgba(context, "white", 1, 1, &[255, 255, 255, 255]);
         let font_px = font::atlas_rgba();
         let font = upload_rgba(context, "font", font::ATLAS_W, font::ATLAS_H, &font_px);
@@ -180,6 +188,8 @@ impl Renderer {
             depth_view,
             screen,
             format,
+            kit,
+            kit_ranges: kit_mesh.ranges,
         }
     }
 }

@@ -28,7 +28,7 @@ impl Renderer {
             &HuntFrame {
                 globals: HuntGlobals {
                     origin_zoom: [ox, oy, zoom, 0.0],
-                    screen: [w, h, game.fx.time, 0.0],
+                    screen: [w, h, game.fx.time, crate::terrain::biome_for(&combat.id).code()],
                     depth_origin_scale: board_depth_origin_scale(combat.cols, combat.rows, size, yaw),
                     light_dir: [lx, 0.72, lz, 0.0],
                     lamp0,
@@ -97,7 +97,7 @@ impl Renderer {
                         // Unlit albedo lift so terrain hue survives Lavapipe + actor lamps.
                         pose: [px, py, pz, 0.07],
                         rim: NO_RIM,
-                        mat: nest::terrain_material(*terrain, size, combat),
+                        mat: nest::terrain_tile_material(*terrain, *hex, size, combat),
                         joints: identity_palette(),
                     },
                 },

@@ -99,23 +99,17 @@ pub(super) fn terrain_material(terrain: Terrain, size: f32, combat: &CombatState
     material(kind, size, combat, 0.0)
 }
 
-/// Outlying rocks: hashed lattice cells outside a two-hex apron around the
-/// board, out to `NEST_RING`. Returns (cell, shape hash 0..=5).
-pub(super) fn nest_rocks(cols: i32, rows: i32) -> Vec<(crate::hex::Axial, u32)> {
-    let ring = crate::iso::NEST_RING as i32;
-    let mut out = Vec::new();
-    for q in -ring..cols + ring {
-        for r in -ring..rows + ring {
-            if q >= -2 && r >= -2 && q <= cols + 1 && r <= rows + 1 {
-                continue;
-            }
-            let hash = ((q + 11) * 71 + (r + 13) * 131).rem_euclid(37);
-            if hash <= 5 {
-                out.push((crate::hex::Axial::new(q, r), hash as u32));
-            }
-        }
-    }
-    out
+/// Per-tile material: the seed (hashed from the cell, 0..4) shifts the
+/// ground texture so neighbouring tiles of one kind never repeat.
+pub(super) fn terrain_tile_material(terrain: Terrain, hex: crate::hex::Axial, size: f32, combat: &CombatState) -> [f32; 4] {
+    let mut m = terrain_material(terrain, size, combat);
+    m[1] = tile_seed(hex);
+    m
+}
+
+pub(super) fn tile_seed(hex: crate::hex::Axial) -> f32 {
+    let h = ((hex.q + 97) as u32).wrapping_mul(2_654_435_761) ^ ((hex.r + 31) as u32).wrapping_mul(40_503);
+    ((h >> 7) % 4096) as f32 / 1024.0
 }
 
 impl Renderer {
@@ -137,35 +131,8 @@ impl Renderer {
             [1.0, 0.0, 0.0, 0.0],
             ground,
         );
-        // Scatter only OUTSIDE a two-tile apron. Low, irregular silhouettes
-        // nestle in the mist rather than rising in front of the playable cells.
-        for (hex, hash) in nest_rocks(combat.cols, combat.rows) {
-            let (x, z) = axial_to_world_yaw(hex, size, yaw);
-            let a = hash as f32 * 1.17;
-            let radius = size * (0.5 + hash as f32 * 0.10);
-            let height = size * (0.28 + hash as f32 * 0.13);
-            self.nest_prism(
-                rc,
-                [x, -size * 0.2, z, radius],
-                [0.035, 0.034, 0.032, height],
-                [a.cos(), a.sin(), 0.18, 0.0],
-                material(MAT_ROCK, size, combat, hash as f32),
-            );
-            // A narrower, offset cap breaks the hex-prism outline into a boulder.
-            let b = a + 0.7;
-            self.nest_prism(
-                rc,
-                [
-                    x + radius * 0.2,
-                    -size * 0.2,
-                    z - radius * 0.15,
-                    radius * 0.62,
-                ],
-                [0.03, 0.029, 0.027, height * 1.45],
-                [b.cos(), b.sin(), -0.25, 0.0],
-                material(MAT_ROCK, size, combat, hash as f32 + 0.5),
-            );
-        }
+        // Our own ruins / trees / pines, the painted backdrop and weather.
+        self.draw_terrain_kit(rc, combat, size, yaw);
     }
 
     fn nest_prism(
@@ -190,37 +157,6 @@ impl Renderer {
             },
         );
         rc.draw(0, self.prism_count, 0, 1);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::nest_rocks;
-    use crate::hex::{hex_distance, Axial};
-
-    #[test]
-    fn nest_rocks_ring_the_board_without_touching_it() {
-        for e in crate::catalog::ENCOUNTERS.iter() {
-            let rocks = nest_rocks(e.cols, e.rows);
-            assert!(
-                rocks.len() >= 8 && rocks.len() <= 60,
-                "{}: {}",
-                e.id,
-                rocks.len()
-            );
-            for (rock, _) in &rocks {
-                let near = (0..e.cols)
-                    .flat_map(|q| (0..e.rows).map(move |r| Axial::new(q, r)))
-                    .map(|c| hex_distance(c, *rock))
-                    .min()
-                    .unwrap();
-                assert!(
-                    near >= 2,
-                    "{}: rock {rock:?} only {near} from the board",
-                    e.id
-                );
-            }
-        }
     }
 }
 
