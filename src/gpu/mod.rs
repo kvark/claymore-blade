@@ -137,6 +137,8 @@ struct MeshVertex {
     normal: [f32; 3],
     joints: u32,
     weights: u32,
+    /// Packed albedo multiplier (rgb) + metal (a); see warrior::PLAIN.
+    color: u32,
 }
 
 #[repr(C)]
@@ -178,6 +180,15 @@ struct GpuTex {
     aspect: f32,
 }
 
+/// One uploaded warrior look: buffer + sheathed / drawn vertex ranges.
+#[derive(Clone, Copy)]
+pub(super) struct WarriorGpu {
+    pub id: &'static str,
+    pub buf: gpu::Buffer,
+    pub sheathed: (u32, u32),
+    pub drawn: (u32, u32),
+}
+
 pub struct Renderer {
     hunt: gpu::RenderPipeline,
     flat: gpu::RenderPipeline,
@@ -189,6 +200,8 @@ pub struct Renderer {
     vika: Option<(gpu::Buffer, u32)>,
     /// Archive monster (valefor) — yoma / enemies.
     valefor: Option<(gpu::Buffer, u32)>,
+    /// Procedural Claymore warriors (Clare and the party), see warrior.rs.
+    warriors: Vec<WarriorGpu>,
     quad: gpu::Buffer,
     sampler: gpu::Sampler,
     pixel: gpu::Sampler,

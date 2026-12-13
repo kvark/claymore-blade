@@ -26,6 +26,8 @@ struct Vertex {
     normal: vec3<f32>,
     joints: u32,
     weights: u32,
+    // Packed albedo multiplier (rgb) + metal (a), 0x00FFFFFF = plain.
+    color: u32,
 };
 
 struct VSOut {
@@ -150,11 +152,18 @@ fn vs_main(v: Vertex) -> VSOut {
     let depth = 0.5 - dot(p - globals.depth_origin_scale.xyz, vec3<f32>(1.0))
         * globals.depth_origin_scale.w;
     let n = normalize(n0);
-    let sun = max(dot(n, normalize(globals.light_dir.xyz)), 0.0);
-    var lit = locals.color.xyz * (0.16 + 0.62 * sun);
+    let sun_dir = normalize(globals.light_dir.xyz);
+    let sun = max(dot(n, sun_dir), 0.0);
+    // Per-vertex albedo (procedural warriors); manual unpack for GLSL ES 3.0.
+    let vc = vec4<f32>(f32(v.color & 0xFFu), f32((v.color >> 8u) & 0xFFu), f32((v.color >> 16u) & 0xFFu), f32(v.color >> 24u)) / 255.0;
+    let albedo = locals.color.xyz * vc.xyz;
+    var lit = albedo * (0.16 + 0.62 * sun);
     lit += lamp(p, n, globals.lamp0, globals.lamp0c);
     lit += lamp(p, n, globals.lamp1, globals.lamp1c);
-    lit += locals.color.xyz * locals.pose.w;
+    lit += albedo * locals.pose.w;
+    // Plate and blade: a cold, tight sun glint (metal in vc.w).
+    let glint = pow(max(dot(reflect(-sun_dir, n), VIEW), 0.0), 10.0);
+    lit += vec3<f32>(0.78, 0.84, 0.95) * (glint * 0.9 * vc.w);
     // Silhouette rim: the iso camera looks down -(1, 1, 1), so normals
     // perpendicular to that axis sit on the outline. Per-vertex like the rest
     // of the lighting (plain math, fine for GLSL ES 3.0 / WebGL2).
@@ -168,7 +177,7 @@ fn vs_main(v: Vertex) -> VSOut {
     }
     lit += rim.xyz * (rim.w * rim_k);
     // Cool sky fill from above so nothing sits in a dead-black studio void.
-    lit += locals.color.xyz * vec3<f32>(0.07, 0.08, 0.10) * (0.6 + 0.4 * n.y);
+    lit += albedo * vec3<f32>(0.07, 0.08, 0.10) * (0.6 + 0.4 * n.y);
     var o: VSOut;
     // The nest floor sits below every board cell and fighter: pin it to the
     // far plane so its huge extent never touches the board's depth range.
@@ -183,7 +192,7 @@ fn vs_main(v: Vertex) -> VSOut {
         o.clip = o.clip + vec4<f32>(push * 2.0 / max(globals.screen.xy, vec2<f32>(1.0)), locals.mat.z, 0.0);
     }
     // w: albedo luminance, so the fragment stage can recover the light factor.
-    o.color = vec4<f32>(lit, dot(locals.color.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    o.color = vec4<f32>(lit, dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722)));
     let inv = 1.0 / max(locals.mat.w, 0.0001);
     o.rel = vec4<f32>((p - globals.depth_origin_scale.xyz) * inv, globals.screen.z);
     o.normal = n;
@@ -290,7 +299,10 @@ fn surface(v: VSOut) -> vec4<f32> {
         // Silver rim (Clare): roll the over-bright body down to cold steel so
         // it keeps its shading, then cut a hard cold-white edge inside the ink.
         let steel = lit / (vec3<f32>(1.0) + lit) * 1.45 * STEEL;
-        c = mix(c, mix(steel, SILVER, min(band, 1.0)), silver);
+        // Warriors (mat.z = 1) keep their painted albedo and only take the
+        // cold-white silver edge.
+        let keep = clamp(v.mat.z, 0.0, 1.0);
+        c = mix(c, mix(mix(steel, c, keep), SILVER, min(band, 1.0)), silver);
         return vec4<f32>(c, 1.0);
     }
     let uv = v.rel.xz + vec2<f32>(v.mat.y * 7.3, v.mat.y * 3.1);

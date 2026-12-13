@@ -70,6 +70,7 @@ impl Renderer {
                     normal: v.normal,
                     joints: 0,
                     weights: 0x0000_00FF,
+                    color: crate::warrior::PLAIN,
                 });
             }
         }
@@ -81,6 +82,7 @@ impl Renderer {
                 normal,
                 joints: joint,
                 weights,
+                color: crate::warrior::PLAIN,
             });
         }
         let fighter = upload_slice(context, "fighter", &fighter_verts);
@@ -96,6 +98,7 @@ impl Renderer {
                             normal,
                             joints: joint,
                             weights,
+                            color: crate::warrior::PLAIN,
                         });
                     }
                     if verts.is_empty() {
@@ -113,6 +116,23 @@ impl Renderer {
         };
         let vika = upload_model("vika", "models/vika.glb");
         let valefor = upload_model("valefor", "models/valefor.glb");
+        let warriors = ["clare", "miria", "helen", "deneve", "raki", "claymore"]
+            .into_iter()
+            .map(|id| {
+                let mesh = crate::warrior::build(&crate::warrior::look_for(id));
+                let verts: Vec<MeshVertex> = mesh
+                    .verts
+                    .iter()
+                    .map(|&(pos, normal, joints, weights, color)| MeshVertex { pos, normal, joints, weights, color })
+                    .collect();
+                WarriorGpu {
+                    id,
+                    buf: upload_slice(context, id, &verts),
+                    sheathed: mesh.sheathed,
+                    drawn: mesh.drawn,
+                }
+            })
+            .collect();
         let quad_data = [
             QuadVertex { pos: [0.0, 0.0] },
             QuadVertex { pos: [1.0, 0.0] },
@@ -170,6 +190,7 @@ impl Renderer {
             fighter_count,
             vika,
             valefor,
+            warriors,
             quad,
             sampler,
             pixel,
