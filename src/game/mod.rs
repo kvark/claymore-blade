@@ -94,7 +94,8 @@ pub fn resume_mode(saved: Mode, has_combat: bool, has_scene: bool) -> Mode {
 /// Combat wheel-zoom floor (playtest: 0.55 overshoots into tiny tiles).
 pub const COMBAT_ZOOM_MIN: f32 = 0.7;
 /// Combat wheel-zoom ceiling (playtest: 2.2 clips huge tiles). The HUD-fit
-/// cap (iso::board_zoom_max) is the real limit on landscape screens.
+/// cap (iso::board_zoom_max) is the real limit; 1.55 used to clip the
+/// default framing of the larger boards (Paburo, Gonal, Pieta) below it.
 pub const COMBAT_ZOOM_MAX: f32 = 1.8;
 
 pub fn clamp_combat_zoom(zoom: f32) -> f32 {
