@@ -524,7 +524,9 @@ impl Game {
         else {
             return (pan, zoom);
         };
-        let z1 = zoom * (1.0 + amt);
+        // Never past the board's max zoom (a push at max zoom just shakes).
+        let cap = crate::iso::board_zoom_max(combat.cols, combat.rows, w, h, self.ui.yaw).min(COMBAT_ZOOM_MAX);
+        let z1 = (zoom * (1.0 + amt)).min(cap.max(zoom));
         let (x0, x1) = (at(focus, zoom), at(focus, z1));
         let center = crate::iso::board_viewport_center(w, h);
         let drift = crate::fx::PUNCH_DRIFT * amt / crate::fx::PUNCH_KILL;
@@ -934,5 +936,29 @@ mod tests {
         g.scene = Some(crate::dialog::SceneState::new(crate::dialog::SceneId::RecruitPaburo));
         g.mode = Mode::Scene;
         assert_nothing_fires_late(g);
+    }
+
+    #[test]
+    fn contact_push_in_never_passes_board_zoom_max() {
+        let mut g = Game::new();
+        g.world = world::new_world();
+        g.ui.screen = [1280.0, 800.0];
+        let enc = catalog::encounter("doga-yoma").expect("doga-yoma");
+        g.begin_battle(enc);
+        let c = g.combat.as_ref().unwrap();
+        let cap = crate::iso::board_zoom_max(c.cols, c.rows, 1280.0, 800.0, g.ui.yaw).min(COMBAT_ZOOM_MAX);
+        // Mid zoom: the push still zooms in.
+        g.set_combat_zoom(cap * 0.8);
+        g.fx.emit_hit(0.5, 0.5, 9, "death");
+        g.fx.tick(crate::fx::PUNCH_IN);
+        assert!(g.view_camera().1 > cap * 0.8 * 1.05);
+        // At max zoom it holds there for the whole push.
+        g.set_combat_zoom(1e6);
+        assert!((g.ui.zoom - cap).abs() < 1e-4);
+        g.fx.emit_hit(0.5, 0.5, 9, "death");
+        for _ in 0..10 {
+            g.fx.tick(0.04);
+            assert!(g.view_camera().1 <= cap + 1e-5, "push overshot board_zoom_max");
+        }
     }
 }
