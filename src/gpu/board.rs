@@ -123,6 +123,19 @@ impl Renderer {
             }
             let cell = core_hex(u);
             let (x, z, glide_from) = glide_world(game, &u.id, cell, size, yaw);
+            // Feet stay on the hex tops mid-glide (eased between the two heights).
+            let ground_at = |c: crate::hex::Axial| {
+                combat
+                    .terrain
+                    .iter()
+                    .find(|(h, _)| *h == c)
+                    .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
+                    .unwrap_or(0.0)
+            };
+            let ground = match glide_from {
+                Some((from, k)) => ground_at(from) + (ground_at(cell) - ground_at(from)) * k,
+                None => ground_at(cell),
+            };
             let acting = actor.map(|a| a.id == u.id).unwrap_or(false);
             let (clip, clip_u) = game.fx.clip_of(&u.id);
             let unit_size = size * figure_size(&u.template_id);
@@ -136,12 +149,6 @@ impl Renderer {
                     + std::f32::consts::PI;
                 let scale = unit_size * WARRIOR_SCALE;
                 let body = archive_body(kind);
-                let ground = combat
-                    .terrain
-                    .iter()
-                    .find(|(h, _)| *h == cell)
-                    .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
-                    .unwrap_or(0.0);
                 let pose_in = PoseInput {
                     x,
                     z,
@@ -192,19 +199,6 @@ impl Renderer {
                 // Valefor (yoma) was 0.9 and read tiny at default zoom.
                 let scale = unit_size * archive_scale_mul(kind) * unit_tier_scale(&u.template_id, u.side);
                 let body = archive_body(kind);
-                // Sit on hex top so the mesh is not buried in the prism.
-                let ground_at = |c: crate::hex::Axial| {
-                    combat
-                        .terrain
-                        .iter()
-                        .find(|(h, _)| *h == c)
-                        .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
-                        .unwrap_or(0.0)
-                };
-                let ground = match glide_from {
-                    Some((from, k)) => ground_at(from) + (ground_at(cell) - ground_at(from)) * k,
-                    None => ground_at(cell),
-                };
                 let [cr, cg, cb] = archive_tint(kind, u.color);
                 let mesh_glow = glow + body.glow;
                 // Drive archive skin with the same fight clips as procedural bones
