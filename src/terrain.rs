@@ -243,10 +243,10 @@ impl Builder {
     fn spray(&mut self, root: [f32; 3], a: f32, len: f32, w: f32, seed: u32) {
         let (ca, sa) = (a.cos(), a.sin());
         let seg = 4;
-        let droop = 0.25 + 0.2 * h(seed);
+        let droop = 0.06 + 0.08 * h(seed);
         let spine = |t: f32| {
             let r = len * t;
-            [root[0] + r * ca, root[1] + 0.12 * t - droop * t * t, root[2] + r * sa]
+            [root[0] + r * ca, root[1] - 0.12 * t - droop * t * t, root[2] + r * sa]
         };
         let half = |t: f32| w * (0.35 + 1.4 * t) * (1.0 - t).powf(0.7);
         // Side vector in the ground plane, across the spray.
@@ -399,14 +399,17 @@ fn trunk(b: &mut Builder) {
 }
 
 fn canopy(b: &mut Builder) {
-    // C1 forest crowns: a few thin, drooping needle sprays fanned off the
-    // top of the trunk (fir boughs seen through mist), not leaf clumps, so
-    // the tall trunks carry the read and the tops dissolve into the haze.
-    for i in 0..6u32 {
-        let a = i as f32 / 6.0 * std::f32::consts::TAU + 0.9 * h(600 + i);
-        let y0 = 4.0 + 0.5 * (i as f32 / 5.0) + 0.06 * h(610 + i);
-        let len = 0.95 - 0.4 * (i as f32 / 5.0) + 0.25 * h(620 + i);
-        b.spray([0.03 + 0.04 * a.cos(), y0, 0.02 + 0.04 * a.sin()], a, len, 0.1, 640 + i);
+    // C1 forest crowns: short, thin fir boughs stepped up the top of the
+    // trunk, each sloping down and out, shortest at the tip, so the crown
+    // reads as a narrow conifer spire dissolving into the mist rather than
+    // a leaf clump (or a palm fan).
+    let n = 8u32;
+    for i in 0..n {
+        let k = i as f32 / (n - 1) as f32;
+        let a = i as f32 * 2.4 + 0.5 * h(600 + i);
+        let y0 = 3.75 + 0.75 * k;
+        let len = 0.72 - 0.42 * k + 0.12 * h(620 + i);
+        b.spray([0.03 + 0.03 * a.cos(), y0, 0.02 + 0.03 * a.sin()], a, len, 0.075, 640 + i);
     }
 }
 
@@ -645,7 +648,7 @@ mod tests {
             .fold(0.0, f32::max);
         assert!(shaft < 0.14, "slender shaft {shaft}");
         let (lo, _) = span(Prop::Canopy);
-        assert!(lo > 3.6, "canopy sits high {lo}");
+        assert!(lo > 3.4, "canopy sits high {lo}");
         assert!(k.ranges[Prop::Canopy.index()].1 < 400, "sparse canopy");
         for p in PROPS {
             assert!((prop_top(p) - span(p).1).abs() < 1e-5);
