@@ -122,7 +122,7 @@ impl Renderer {
                 continue;
             }
             let cell = core_hex(u);
-            let (x, z) = axial_to_world_yaw(cell, size, yaw);
+            let (x, z, glide_from) = glide_world(game, &u.id, cell, size, yaw);
             let acting = actor.map(|a| a.id == u.id).unwrap_or(false);
             let (clip, clip_u) = game.fx.clip_of(&u.id);
             let unit_size = size * figure_size(&u.template_id);
@@ -193,12 +193,18 @@ impl Renderer {
                 let scale = unit_size * archive_scale_mul(kind) * unit_tier_scale(&u.template_id, u.side);
                 let body = archive_body(kind);
                 // Sit on hex top so the mesh is not buried in the prism.
-                let ground = combat
-                    .terrain
-                    .iter()
-                    .find(|(h, _)| *h == cell)
-                    .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
-                    .unwrap_or(0.0);
+                let ground_at = |c: crate::hex::Axial| {
+                    combat
+                        .terrain
+                        .iter()
+                        .find(|(h, _)| *h == c)
+                        .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
+                        .unwrap_or(0.0)
+                };
+                let ground = match glide_from {
+                    Some((from, k)) => ground_at(from) + (ground_at(cell) - ground_at(from)) * k,
+                    None => ground_at(cell),
+                };
                 let [cr, cg, cb] = archive_tint(kind, u.color);
                 let mesh_glow = glow + body.glow;
                 // Drive archive skin with the same fight clips as procedural bones
@@ -268,6 +274,17 @@ impl Renderer {
             rc.bind_vertex(0, self.prism.into());
         }
     }
+}
+
+/// Board position of a unit mid-glide: eased between its old and new hex
+/// (Fx::glide_of), plus the old hex and eased progress for ground height.
+fn glide_world(game: &Game, id: &str, cell: crate::hex::Axial, size: f32, yaw: u8) -> (f32, f32, Option<(crate::hex::Axial, f32)>) {
+    let (x, z) = axial_to_world_yaw(cell, size, yaw);
+    let Some((from, _, k, _)) = game.fx.glide_of(id) else {
+        return (x, z, None);
+    };
+    let (fx, fz) = axial_to_world_yaw(from, size, yaw);
+    (fx + (x - fx) * k, fz + (z - fz) * k, Some((from, k)))
 }
 
 /// Raki stands at about this fraction of a hex (a boy next to Clare).

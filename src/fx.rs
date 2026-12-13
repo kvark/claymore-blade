@@ -1,6 +1,7 @@
 //! Presentation juice. Never mutates combat math.
 
 use crate::clip::ClipBank;
+use crate::hex::Axial;
 use crate::rng::Rng;
 
 pub use crate::clip::FightClip;
@@ -96,8 +97,69 @@ impl Splash {
     }
 }
 
+/// Cut windup: the blade is drawn back over the shoulder for this long (sim
+/// seconds) before contact. Hit FX, outcome words and the defender's flinch
+/// emitted on the swing's frame wait for it. Fits inside the 0.3 s enemy beat.
+pub const STRIKE_WINDUP: f32 = 0.09;
+/// A Slash replayed this soon after the same unit's previous one (the yoma
+/// claw telegraph, then its resolve) has already wound up: it starts at
+/// contact and nothing is deferred.
+pub const SLASH_REPLAY_WINDOW: f32 = 1.0;
+/// Hex-to-hex glide length (sim seconds), inside the 0.3 s enemy beat.
+pub const GLIDE_TIME: f32 = 0.26;
+/// Longer jumps (loads, teleports) snap instead of gliding.
+pub const GLIDE_MAX_HEXES: i32 = 6;
+/// Ink-wipe reveal between screens (wall seconds).
+pub const WIPE_TIME: f32 = 0.42;
+/// Hit-stop on contact (wall seconds; the sim runs at 15% meanwhile).
+pub const HITSTOP_HIT: f32 = 0.06;
+pub const HITSTOP_SOLID: f32 = 0.075;
+pub const HITSTOP_KILL: f32 = 0.10;
+/// Extra trauma a SOLID (crit) outcome adds on top of the hit.
+pub const SOLID_TRAUMA: f32 = 0.14;
+/// Peak camera shake at trauma 1, as a fraction of the screen.
+pub const SHAKE_X: f32 = 0.018;
+pub const SHAKE_Y: f32 = 0.016;
+
+/// Smooth ease-in-out (cubic smoothstep) on 0..1.
+pub fn ease_in_out(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Fast-out ease (cubic) on 0..1.
+pub fn ease_out(u: f32) -> f32 {
+    let v = 1.0 - u.clamp(0.0, 1.0);
+    1.0 - v * v * v
+}
+
+#[derive(Clone, Debug)]
+enum Deferred {
+    Hit { x: f32, y: f32, dmg: i32, kind: String },
+    Outcome { x: f32, y: f32, kind: String, dmg: i32 },
+    Clip { unit: String, clip: FightClip },
+}
+
+/// An eased hex-to-hex move shown after the rules already placed the unit.
+#[derive(Clone, Debug)]
+pub struct Glide {
+    pub unit: String,
+    pub from: Axial,
+    pub to: Axial,
+    pub t0: f32,
+}
+
 pub struct Fx {
     pub time: f32,
+    /// Unscaled clock (hitstop never slows it): shake noise and the wipe.
+    pub wall: f32,
+    /// Wall seconds left on the screen-change ink wipe.
+    pub wipe: f32,
+    pub glides: Vec<Glide>,
+    seen: Vec<(String, Axial)>,
+    strike_gate: Option<f32>,
+    deferred: Vec<(f32, Deferred)>,
+    last_slash: Vec<(String, f32)>,
     pub splash: Option<Splash>,
     pub trauma: f32,
     pub hitstop: f32,
@@ -113,6 +175,13 @@ impl Default for Fx {
     fn default() -> Self {
         Self {
             time: 0.0,
+            wall: 0.0,
+            wipe: 0.0,
+            glides: Vec::new(),
+            seen: Vec::new(),
+            strike_gate: None,
+            deferred: Vec::new(),
+            last_slash: Vec::new(),
             splash: None,
             trauma: 0.0,
             hitstop: 0.0,
@@ -140,6 +209,29 @@ impl Fx {
             dt
         };
         self.time += sim;
+        self.wall += dt;
+        self.wipe = (self.wipe - dt).max(0.0);
+        // The swing's frame is over: later emits are not part of its strike.
+        self.strike_gate = None;
+        let now = self.time;
+        let mut due = Vec::new();
+        self.deferred.retain(|(at, d)| {
+            if *at <= now {
+                due.push(d.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for d in due {
+            match d {
+                Deferred::Hit { x, y, dmg, kind } => self.emit_hit(x, y, dmg, &kind),
+                Deferred::Outcome { x, y, kind, dmg } => self.emit_outcome(x, y, &kind, dmg),
+                Deferred::Clip { unit, clip } => self.clips.play(&unit, clip, now),
+            }
+        }
+        self.last_slash.retain(|(_, t)| now - *t < SLASH_REPLAY_WINDOW);
+        self.glides.retain(|g| now - g.t0 < GLIDE_TIME);
         self.trauma = (self.trauma - sim * 1.8).max(0.0);
         self.flash = (self.flash - sim * 4.5).max(0.0);
         for p in &mut self.particles {
@@ -170,9 +262,11 @@ impl Fx {
         if mag < 0.002 {
             return [0.0, 0.0];
         }
-        let n1 = ((self.time * 37.1).sin() * 0.6 + (self.time * 53.7).sin() * 0.4) * mag;
-        let n2 = ((self.time * 41.9).cos() * 0.6 + (self.time * 29.3).sin() * 0.4) * mag;
-        [n1 * w * 0.018, n2 * h * 0.016]
+        // Wall-clock noise so the camera still shudders through a hit-stop.
+        let t = self.wall;
+        let n1 = ((t * 37.1).sin() * 0.6 + (t * 53.7).sin() * 0.4) * mag;
+        let n2 = ((t * 41.9).cos() * 0.6 + (t * 29.3).sin() * 0.4) * mag;
+        [n1 * w * SHAKE_X, n2 * h * SHAKE_Y]
     }
 
     pub fn add_trauma(&mut self, v: f32) {
@@ -205,6 +299,10 @@ impl Fx {
     }
 
     pub fn emit_hit(&mut self, x: f32, y: f32, dmg: i32, kind: &str) {
+        if let Some(at) = self.strike_gate {
+            self.deferred.push((at, Deferred::Hit { x, y, dmg, kind: kind.to_string() }));
+            return;
+        }
         let (sprite, tint, trauma, flash) = match kind {
             "miss" => (
                 "kenney/fx/twirl.png",
@@ -224,6 +322,13 @@ impl Fx {
                 0.72,
                 0.22,
             ),
+            // The swing streak at the target: a light kick, the hit itself shakes.
+            "windup" => (
+                "kenney/fx/slash.png",
+                [0.82, 0.18, 0.14, 1.0],
+                0.12,
+                0.08,
+            ),
             _ => (
                 "kenney/fx/slash.png",
                 [0.82, 0.18, 0.14, 1.0],
@@ -238,7 +343,8 @@ impl Fx {
             self.splash = Some(Splash { x, y, life: SPLASH_LIFE, kill: true });
         }
         if kind == "hit" || kind == "death" {
-            self.hitstop = self.hitstop.max(0.05);
+            let stop = if kind == "death" { HITSTOP_KILL } else { HITSTOP_HIT };
+            self.hitstop = self.hitstop.max(stop);
         }
         self.spawn_burst(x, y, if kind == "death" { 0.16 } else { 0.11 }, sprite, tint, 0.32);
         if kind == "hit" || kind == "death" {
@@ -265,6 +371,10 @@ impl Fx {
 
     /// Discrete hit-table readout: MISS / GLANCE / BLOCKED / SOLID (plated).
     pub fn emit_outcome(&mut self, x: f32, y: f32, kind: &str, dmg: i32) {
+        if let Some(at) = self.strike_gate {
+            self.deferred.push((at, Deferred::Outcome { x, y, kind: kind.to_string(), dmg }));
+            return;
+        }
         let (text, tint, life) = match kind {
             "miss" => (
                 "MISS".to_string(),
@@ -305,6 +415,9 @@ impl Fx {
             let kill = kind == "death"
                 || self.splash.is_some_and(|s| s.kill && s.life >= SPLASH_LIFE - 1e-4);
             self.splash = Some(Splash { x, y, life: SPLASH_LIFE, kill });
+            // Crit punch: a SOLID lands harder than a plain hit.
+            self.add_trauma(SOLID_TRAUMA);
+            self.hitstop = self.hitstop.max(HITSTOP_SOLID);
         }
         self.floaters.push(Floater {
             x: x - 0.03,
@@ -440,7 +553,68 @@ impl Fx {
     }
 
     pub fn play_clip(&mut self, unit: &str, clip: FightClip) {
-        self.clips.play(unit, clip, self.time);
+        match clip {
+            FightClip::Slash => {
+                let replay = self.last_slash.iter().any(|(u, _)| u == unit);
+                self.last_slash.retain(|(u, _)| u != unit);
+                self.last_slash.push((unit.to_string(), self.time));
+                if replay {
+                    // Already wound up during the telegraph: start at contact.
+                    self.clips.play(unit, clip, self.time - STRIKE_WINDUP);
+                } else {
+                    self.clips.play(unit, clip, self.time);
+                    self.strike_gate = Some(self.time + STRIKE_WINDUP);
+                }
+            }
+            FightClip::Hurt if self.strike_gate.is_some() => {
+                let at = self.strike_gate.unwrap_or(self.time);
+                self.deferred.push((at, Deferred::Clip { unit: unit.to_string(), clip }));
+            }
+            _ => self.clips.play(unit, clip, self.time),
+        }
+    }
+
+    /// Follow the board's live units; a changed hex starts an eased glide
+    /// from the old cell. Unknown units (a new fight, a load) just appear.
+    pub fn track_units<'a>(&mut self, units: impl Iterator<Item = (&'a str, Axial)>) {
+        let mut next = Vec::new();
+        for (id, hex) in units {
+            if let Some((_, old)) = self.seen.iter().find(|(u, _)| u == id) {
+                let (dq, dr) = (hex.q - old.q, hex.r - old.r);
+                let dist = (dq.abs() + dr.abs() + (dq + dr).abs()) / 2;
+                if dist > 0 && dist <= GLIDE_MAX_HEXES {
+                    self.glides.retain(|g| g.unit != id);
+                    self.glides.push(Glide { unit: id.to_string(), from: *old, to: hex, t0: self.time });
+                }
+            }
+            next.push((id.to_string(), hex));
+        }
+        self.seen = next;
+    }
+
+    /// Drop board tracking (off the combat screen).
+    pub fn forget_units(&mut self) {
+        self.seen.clear();
+        self.glides.clear();
+    }
+
+    /// Active glide for a unit: (from, to, eased progress, raw progress).
+    pub fn glide_of(&self, unit: &str) -> Option<(Axial, Axial, f32, f32)> {
+        let g = self.glides.iter().find(|g| g.unit == unit)?;
+        let u = ((self.time - g.t0) / GLIDE_TIME).clamp(0.0, 1.0);
+        (u < 1.0).then(|| (g.from, g.to, ease_in_out(u), u))
+    }
+
+    pub fn start_wipe(&mut self) {
+        self.wipe = WIPE_TIME;
+    }
+
+    /// Ink cover left on screen: 1 = fully inked, 0 = revealed.
+    pub fn wipe_cover(&self) -> f32 {
+        if self.wipe <= 0.0 {
+            return 0.0;
+        }
+        1.0 - ease_in_out(1.0 - self.wipe / WIPE_TIME)
     }
 
     pub fn clip_of(&self, unit: &str) -> (FightClip, f32) {
@@ -581,5 +755,105 @@ mod tests {
         assert_eq!(fx.clip_of("clare").0, FightClip::Idle);
         fx.play_clip("clare", FightClip::Flash);
         assert_eq!(fx.clip_of("clare").0, FightClip::Flash);
+    }
+
+    #[test]
+    fn cut_contact_waits_for_the_windup() {
+        let mut fx = Fx::default();
+        fx.play_clip("clare", FightClip::Slash);
+        fx.emit_hit(0.5, 0.5, 0, "windup");
+        fx.emit_hit(0.5, 0.5, 9, "hit");
+        fx.play_clip("yoma", FightClip::Hurt);
+        fx.emit_outcome(0.5, 0.5, "solid", 9);
+        assert_eq!(fx.trauma, 0.0, "no shake before contact");
+        assert!(fx.floaters.is_empty() && fx.hitstop == 0.0);
+        assert_eq!(fx.clip_of("yoma").0, FightClip::Idle);
+        fx.tick(STRIKE_WINDUP * 0.5);
+        assert_eq!(fx.trauma, 0.0);
+        fx.tick(STRIKE_WINDUP * 0.6);
+        assert!(fx.trauma > 0.5, "hit + SOLID crit shake at contact");
+        assert!(fx.hitstop > 0.0 && !fx.floaters.is_empty());
+        assert_eq!(fx.clip_of("yoma").0, FightClip::Hurt);
+        assert_eq!(fx.clip_of("clare").0, FightClip::Slash);
+    }
+
+    #[test]
+    fn replayed_claw_starts_at_contact_without_delay() {
+        let mut fx = Fx::default();
+        fx.play_clip("yoma", FightClip::Slash); // telegraph
+        fx.tick(0.05);
+        fx.tick(0.05);
+        fx.play_clip("yoma", FightClip::Slash); // resolve
+        fx.emit_hit(0.5, 0.5, 4, "hit");
+        assert!(fx.trauma > 0.0, "resolve hit is immediate");
+        let (_, u) = fx.clip_of("yoma");
+        assert!((u - crate::skel::SLASH_CONTACT_U).abs() < 1e-3);
+    }
+
+    #[test]
+    fn glide_eases_between_hexes_and_snaps_long_jumps() {
+        let mut fx = Fx::default();
+        let a = Axial { q: 0, r: 0 };
+        let b = Axial { q: 1, r: 0 };
+        fx.track_units([("clare", a)].into_iter());
+        assert!(fx.glide_of("clare").is_none(), "first sight never glides");
+        fx.track_units([("clare", b)].into_iter());
+        let (from, to, k, _) = fx.glide_of("clare").expect("glide");
+        assert!(from == a && to == b && k == 0.0);
+        fx.tick(GLIDE_TIME * 0.25); // under the 0.08 s tick clamp
+        let k1 = fx.glide_of("clare").unwrap().2;
+        assert!(k1 > 0.0 && k1 < 0.25, "eases in, got {k1}");
+        for _ in 0..10 {
+            fx.tick(GLIDE_TIME * 0.08);
+        }
+        assert!(fx.glide_of("clare").is_none());
+        fx.track_units([("clare", Axial { q: 9, r: 0 })].into_iter());
+        assert!(fx.glide_of("clare").is_none(), "long jumps snap");
+        fx.forget_units();
+        assert!(fx.glides.is_empty());
+    }
+
+    #[test]
+    fn shake_decays_and_runs_through_hitstop() {
+        let mut fx = Fx::default();
+        fx.add_trauma(1.0);
+        fx.hitstop = 0.1;
+        fx.tick(0.016);
+        let a = fx.shake(1000.0, 1000.0);
+        fx.tick(0.016);
+        let b = fx.shake(1000.0, 1000.0);
+        assert!(a != b, "camera keeps shaking while the sim is held");
+        assert!(a[0].abs() <= 1000.0 * SHAKE_X + 1e-3);
+        for _ in 0..60 {
+            fx.tick(0.016);
+        }
+        assert_eq!(fx.shake(1000.0, 1000.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn wipe_reveals_over_its_time() {
+        let mut fx = Fx::default();
+        assert_eq!(fx.wipe_cover(), 0.0);
+        fx.start_wipe();
+        assert!((fx.wipe_cover() - 1.0).abs() < 1e-5);
+        fx.hitstop = 1.0; // wall clock: hitstop never stretches the wipe
+        for _ in 0..5 {
+            fx.tick(WIPE_TIME * 0.1);
+        }
+        let mid = fx.wipe_cover();
+        assert!(mid > 0.3 && mid < 0.7);
+        for _ in 0..6 {
+            fx.tick(WIPE_TIME * 0.1);
+        }
+        assert_eq!(fx.wipe_cover(), 0.0);
+    }
+
+    #[test]
+    fn slash_contact_matches_clip_duration() {
+        let c = crate::skel::SLASH_CONTACT_U;
+        assert!((c * FightClip::Slash.duration() - STRIKE_WINDUP).abs() < 1e-5);
+        assert!(crate::skel::slash_windup(c * 0.9) > 0.95, "blade fully drawn back before contact");
+        assert!(crate::skel::slash_windup(c + 0.12) < 0.01, "and gone right after");
+        assert!(crate::skel::hurt_recoil(0.12) > 0.99 && crate::skel::hurt_recoil(1.0) < 0.01);
     }
 }
