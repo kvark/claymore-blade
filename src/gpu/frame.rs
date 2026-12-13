@@ -168,6 +168,9 @@ impl Renderer {
         if let Some((buf, _)) = self.valefor.take() {
             context.destroy_buffer(buf);
         }
+        for w in self.warriors.drain(..) {
+            context.destroy_buffer(w.buf);
+        }
         context.destroy_buffer(self.quad);
         context.destroy_render_pipeline(&mut self.hunt);
         context.destroy_render_pipeline(&mut self.flat);

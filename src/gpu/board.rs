@@ -128,6 +128,59 @@ impl Renderer {
             let unit_size = size * figure_size(&u.template_id);
             let glow = ((u.trans as f32) / 100.0).clamp(0.0, 1.0) * 0.55
                 + if acting { 0.25 } else { 0.0 };
+            // Clare and the party: the procedural Claymore warrior (warrior.rs).
+            if let Some(w) = warrior_for(self, &u.template_id, u.side) {
+                let kind = warrior_kind(&u.template_id);
+                let face = (u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
+                    + (yaw as f32) * std::f32::consts::FRAC_PI_2
+                    + std::f32::consts::PI;
+                let scale = unit_size * WARRIOR_SCALE;
+                let body = archive_body(kind);
+                let ground = combat
+                    .terrain
+                    .iter()
+                    .find(|(h, _)| *h == cell)
+                    .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
+                    .unwrap_or(0.0);
+                let pose_in = PoseInput {
+                    x,
+                    z,
+                    size: unit_size,
+                    facing: u.facing,
+                    cam_yaw: yaw,
+                    time: t
+                        + (u.id.bytes().fold(0u32, |a, b| a.wrapping_add(b as u32)) as f32) * 0.07,
+                    color: u.color,
+                    side: u.side,
+                    acting,
+                    hurt: hurt && acting,
+                    trans: u.trans,
+                    clip,
+                    clip_u,
+                };
+                let [cr, cg, cb] = WARRIOR_TINT;
+                let locals = HuntLocal {
+                    world: [x, ground, z, scale * WARRIOR_WIDTH],
+                    color: [cr, cg, cb, scale],
+                    pose: [face.cos(), face.sin(), 0.0, 0.0],
+                    rim: [body.rim[0], body.rim[1], body.rim[2], body.rim[3].min(WARRIOR_RIM_MAX)],
+                    mat: [0.0, 0.0, WARRIOR_KEEP_ALBEDO, 0.0],
+                    joints: crate::warrior::warrior_palette(&pose_in),
+                };
+                let (first, count) = if crate::warrior::blade_drawn(acting, clip) {
+                    w.drawn
+                } else {
+                    w.sheathed
+                };
+                rc.bind_vertex(0, w.buf.into());
+                let hull = nest::ink_hull_px(locals, nest::hull_px(&u.template_id, u.side));
+                for locals in [locals, hull] {
+                    rc.bind(1, &HuntDraw { locals });
+                    rc.draw(first, count, 0, 1);
+                }
+                rc.bind_vertex(0, self.prism.into());
+                continue;
+            }
             // Prefer archive GLB: Clare/fighters → vika, yoma/enemies → valefor.
             let archive = archive_mesh_for(self, &u.template_id, u.side);
             if let Some((kind, buf, count)) = archive {
@@ -400,9 +453,44 @@ pub(super) fn archive_mesh_for<'a>(
     }
 }
 
-/// True when the unit draws an archive GLB (so the floating 2D portrait should step aside).
+/// True when the unit draws a 3D body (so the floating 2D portrait should step aside).
 pub(super) fn unit_has_archive_mesh(r: &Renderer, template_id: &str, side: Side) -> bool {
-    archive_mesh_for(r, template_id, side).is_some()
+    warrior_for(r, template_id, side).is_some() || archive_mesh_for(r, template_id, side).is_some()
+}
+
+/// Warrior mesh height per hex radius times \`figure_size\`: the procedural
+/// body is one unit tall like the height-normalized vika it replaces.
+pub(super) const WARRIOR_SCALE: f32 = VIKA_SCALE;
+/// Warrior XZ relative to height (already slim; no extra squeeze).
+pub(super) const WARRIOR_WIDTH: f32 = 1.0;
+/// Per-draw tint: the per-vertex albedo carries the palette.
+pub(super) const WARRIOR_TINT: [f32; 3] = [1.0, 1.0, 1.0];
+/// hunt.wgsl fighter mat.z: keep the painted albedo under Clare's silver rim
+/// (the vika-era steel roll-off washed the whole body to one grey).
+pub(super) const WARRIOR_KEEP_ALBEDO: f32 = 1.0;
+/// Rim strength cap: the slim tubes are mostly grazing normals, so Clare's
+/// full 1.6 silver rim painted the whole body white.
+pub(super) const WARRIOR_RIM_MAX: f32 = 0.45;
+
+/// Rim / body params of a warrior by template (Clare silver, Raki amber).
+pub(super) fn warrior_kind(template_id: &str) -> ArchiveKind {
+    match template_id {
+        "clare" => ArchiveKind::Clare,
+        "raki" => ArchiveKind::Kid,
+        _ => ArchiveKind::Vika,
+    }
+}
+
+/// The procedural warrior for a party unit; yoma keep their archive mesh.
+pub(super) fn warrior_for<'a>(r: &'a Renderer, template_id: &str, side: Side) -> Option<&'a WarriorGpu> {
+    if side != Side::Player {
+        return None;
+    }
+    if !matches!(template_id, "clare" | "miria" | "helen" | "deneve" | "raki") {
+        // Any other player-side unit keeps its archive mesh.
+        return None;
+    }
+    r.warriors.iter().find(|w| w.id == template_id)
 }
 
 /// Base albedo per terrain. Tuned so Lavapipe (software Vulkan) can tell types apart

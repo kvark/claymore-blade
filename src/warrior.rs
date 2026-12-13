@@ -1,0 +1,725 @@
+//! Procedural Claymore warrior: a tall, slim armored woman built in code
+//! (no downloaded model) from lofted tubes, ellipsoids and open shells, with
+//! per-vertex albedo (the "texture": white bodysuit, dark gunmetal armor,
+//! lilac-grey cape, pale hair) and an 8-joint skin for hunt.wgsl.
+//!
+//! Joints: 0 hip, 1 torso, 2 head, 3 sword arm, 4 off arm, 5/6 legs,
+//! 7 cape hem (lags and billows behind the body).
+//!
+//! The buffer is laid out [back sword | body | hand sword], so one draw
+//! covers either the sheathed idle (sword on the back) or the drawn blade.
+
+use crate::clip::FightClip;
+use crate::skel::{pose_fighter, PoseInput, JOINTS};
+
+/// pos, normal, joints, weights, packed albedo (rgb + metal in alpha).
+pub type WarriorVertex = ([f32; 3], [f32; 3], u32, u32, u32);
+
+/// Packed white albedo, not metal: every non-warrior mesh uses this.
+pub const PLAIN: u32 = 0x00FF_FFFF;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hair {
+    /// Clare's chin-length bob.
+    Bob,
+    /// Shoulder-length (Miria).
+    Long,
+    /// Cropped (Helen, Raki).
+    Short,
+    /// Tied tail down the back (Deneve).
+    Tail,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub hair: Hair,
+    pub hair_rgb: [f32; 3],
+    pub suit: [f32; 3],
+    pub armor: [f32; 3],
+    pub cape_out: [f32; 3],
+    pub cape_in: [f32; 3],
+    /// Pauldron radius scale (0 = none).
+    pub pauldron: f32,
+    /// Greatsword blade length in body heights.
+    pub blade: f32,
+    /// Raki: a boy in travel clothes, no Claymore plate.
+    pub kid: bool,
+}
+
+pub const CLARE: Look = Look {
+    hair: Hair::Bob,
+    hair_rgb: [0.96, 0.90, 0.66],
+    suit: [0.84, 0.84, 0.88],
+    armor: [0.12, 0.13, 0.16],
+    cape_out: [0.07, 0.065, 0.095],
+    cape_in: [0.46, 0.44, 0.52],
+    pauldron: 1.0,
+    blade: 0.62,
+    kid: false,
+};
+
+/// Party looks share the Claymore base; hair, cape and plate vary.
+pub fn look_for(template_id: &str) -> Look {
+    match template_id {
+        "clare" => CLARE,
+        "miria" => Look {
+            hair: Hair::Long,
+            hair_rgb: [0.84, 0.84, 0.88],
+            cape_out: [0.08, 0.10, 0.15],
+            cape_in: [0.38, 0.43, 0.52],
+            ..CLARE
+        },
+        "helen" => Look {
+            hair: Hair::Short,
+            hair_rgb: [0.88, 0.80, 0.62],
+            cape_out: [0.14, 0.10, 0.09],
+            cape_in: [0.50, 0.43, 0.40],
+            pauldron: 1.15,
+            ..CLARE
+        },
+        "deneve" => Look {
+            hair: Hair::Tail,
+            hair_rgb: [0.92, 0.92, 0.94],
+            armor: [0.18, 0.18, 0.21],
+            cape_out: [0.10, 0.10, 0.11],
+            cape_in: [0.42, 0.42, 0.46],
+            blade: 0.66,
+            ..CLARE
+        },
+        "raki" => Look {
+            hair: Hair::Short,
+            hair_rgb: [0.20, 0.13, 0.08],
+            suit: [0.46, 0.34, 0.22],
+            armor: [0.24, 0.17, 0.11],
+            cape_out: [0.36, 0.22, 0.11],
+            cape_in: [0.52, 0.38, 0.24],
+            pauldron: 0.0,
+            blade: 0.36,
+            kid: true,
+        },
+        _ => Look {
+            cape_out: [0.10, 0.10, 0.13],
+            cape_in: [0.44, 0.44, 0.50],
+            hair_rgb: [0.90, 0.88, 0.80],
+            ..CLARE
+        },
+    }
+}
+
+pub struct WarriorMesh {
+    pub verts: Vec<WarriorVertex>,
+    /// Vertex ranges (first, count) of the sheathed and drawn variants.
+    pub sheathed: (u32, u32),
+    pub drawn: (u32, u32),
+}
+
+/// Blade in hand while she acts or plays a fight clip (not idle/hurt).
+pub fn blade_drawn(acting: bool, clip: FightClip) -> bool {
+    acting || !matches!(clip, FightClip::Idle | FightClip::Ready | FightClip::Hurt)
+}
+
+fn pack(rgb: [f32; 3], metal: f32) -> u32 {
+    let b = |c: f32| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    b(rgb[0]) | (b(rgb[1]) << 8) | (b(rgb[2]) << 16) | (b(metal) << 24)
+}
+
+type V3 = [f32; 3];
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn mul(a: V3, k: f32) -> V3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn norm(a: V3) -> V3 {
+    let l = dot(a, a).sqrt().max(1e-6);
+    mul(a, 1.0 / l)
+}
+
+/// Skin binding: up to two joints with the weight of the second.
+#[derive(Clone, Copy)]
+struct Bind(u32, u32, f32);
+const fn rigid(j: u32) -> Bind {
+    Bind(j, j, 0.0)
+}
+
+/// Builder in body space: x = right, y = up, z = forward.
+struct Builder {
+    out: Vec<WarriorVertex>,
+}
+
+impl Builder {
+    fn vert(&mut self, p: V3, n: V3, bind: Bind, col: u32) {
+        // Body space -> model space: the hunt draw turns model -X to the
+        // hex facing (see board::draw_units), so forward -> -X, right -> -Z.
+        let m = |v: V3| [-v[2], v[1], -v[0]];
+        let w1 = (bind.2.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        let joints = bind.0 | (bind.1 << 8);
+        let weights = (255 - w1) | (w1 << 8);
+        self.out.push((m(p), m(norm(n)), joints, weights, col));
+    }
+
+    fn tri(&mut self, p: [V3; 3], n: [V3; 3], b: [Bind; 3], col: u32) {
+        // Wind so the face normal agrees with the vertex normals.
+        let face = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let avg = add(add(n[0], n[1]), n[2]);
+        let order = if dot(face, avg) >= 0.0 { [0, 1, 2] } else { [0, 2, 1] };
+        for i in order {
+            self.vert(p[i], n[i], b[i], col);
+        }
+    }
+
+    fn quad(&mut self, p: [V3; 4], n: [V3; 4], b: [Bind; 4], col: u32) {
+        self.tri([p[0], p[1], p[2]], [n[0], n[1], n[2]], [b[0], b[1], b[2]], col);
+        self.tri([p[0], p[2], p[3]], [n[0], n[2], n[3]], [b[0], b[2], b[3]], col);
+    }
+
+    /// Tube along a polyline of (center, radius across 'side', radius across
+    /// the other axis), elliptical cross-section, capped at both ends.
+    fn tube(&mut self, pts: &[(V3, f32, f32)], sides: usize, side: V3, bind: Bind, col: u32) {
+        let n = pts.len();
+        let mut rings: Vec<Vec<(V3, V3)>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = pts[i.saturating_sub(1)].0;
+            let b = pts[(i + 1).min(n - 1)].0;
+            let t = norm(sub(b, a));
+            let v = norm(cross(t, side));
+            let u = norm(cross(v, t));
+            let (c, ru, rv) = pts[i];
+            let mut ring = Vec::with_capacity(sides);
+            for k in 0..sides {
+                let th = (k as f32 + 0.5) / sides as f32 * std::f32::consts::TAU;
+                let (s, co) = th.sin_cos();
+                let p = add(c, add(mul(u, co * ru), mul(v, s * rv)));
+                let nn = norm(add(mul(u, co / ru.max(1e-4)), mul(v, s / rv.max(1e-4))));
+                ring.push((p, nn));
+            }
+            rings.push(ring);
+        }
+        for i in 0..n - 1 {
+            for k in 0..sides {
+                let k1 = (k + 1) % sides;
+                let (a, b, c, d) = (rings[i][k], rings[i][k1], rings[i + 1][k1], rings[i + 1][k]);
+                self.quad([a.0, b.0, c.0, d.0], [a.1, b.1, c.1, d.1], [bind; 4], col);
+            }
+        }
+        for ri in [0usize, n - 1] {
+            let other = if ri == 0 { 1 } else { n - 2 };
+            let t = norm(sub(pts[ri].0, pts[other].0));
+            let c = pts[ri].0;
+            for k in 0..sides {
+                let k1 = (k + 1) % sides;
+                self.tri([c, rings[ri][k].0, rings[ri][k1].0], [t, t, t], [bind; 3], col);
+            }
+        }
+    }
+
+    /// Ellipsoid (lat/long).
+    fn blob(&mut self, c: V3, r: V3, bind: Bind, col: u32) {
+        let (lat, lon) = (6usize, 10usize);
+        let pt = |i: usize, k: usize| {
+            let phi = i as f32 / lat as f32 * std::f32::consts::PI;
+            let th = k as f32 / lon as f32 * std::f32::consts::TAU;
+            let s = [phi.sin() * th.cos(), phi.cos(), phi.sin() * th.sin()];
+            let p = add(c, [s[0] * r[0], s[1] * r[1], s[2] * r[2]]);
+            let n = norm([s[0] / r[0], s[1] / r[1], s[2] / r[2]]);
+            (p, n)
+        };
+        for i in 0..lat {
+            for k in 0..lon {
+                let (a, b, cc, d) = (pt(i, k), pt(i, k + 1), pt(i + 1, k + 1), pt(i + 1, k));
+                self.quad([a.0, b.0, cc.0, d.0], [a.1, b.1, cc.1, d.1], [bind; 4], col);
+            }
+        }
+    }
+
+    /// Open shell around a vertical axis: horizontal elliptical arcs
+    /// (center, rx, rz) from angle a0 to a1 (0 = +x, pi/2 = forward), with a
+    /// thickness, outer/inner colors and a per-ring bind.
+    #[allow(clippy::too_many_arguments)]
+    fn shell(
+        &mut self,
+        rings: &[(V3, f32, f32, Bind)],
+        a0: f32,
+        a1: f32,
+        segs: usize,
+        thick: f32,
+        out_col: u32,
+        in_col: u32,
+    ) {
+        let pt = |ri: usize, k: usize, inner: bool| {
+            let (c, rx, rz, _) = rings[ri];
+            let th = a0 + (a1 - a0) * k as f32 / segs as f32;
+            let (s, co) = th.sin_cos();
+            let n = norm([co / rx, 0.0, s / rz]);
+            let p = add(c, [co * rx, 0.0, s * rz]);
+            if inner {
+                (sub(p, mul(n, thick)), mul(n, -1.0))
+            } else {
+                (p, n)
+            }
+        };
+        for ri in 0..rings.len() - 1 {
+            let (b0, b1) = (rings[ri].3, rings[ri + 1].3);
+            for k in 0..segs {
+                for inner in [false, true] {
+                    let (a, b, c, d) = (pt(ri, k, inner), pt(ri, k + 1, inner), pt(ri + 1, k + 1, inner), pt(ri + 1, k, inner));
+                    let col = if inner { in_col } else { out_col };
+                    self.quad([a.0, b.0, c.0, d.0], [a.1, b.1, c.1, d.1], [b0, b0, b1, b1], col);
+                }
+            }
+            // Side edges.
+            for k in [0, segs] {
+                let (a, b) = (pt(ri, k, false), pt(ri + 1, k, false));
+                let (c, d) = (pt(ri + 1, k, true), pt(ri, k, true));
+                let th = a0 + (a1 - a0) * k as f32 / segs as f32;
+                let en = if k == 0 { [th.sin(), 0.0, -th.cos()] } else { [-th.sin(), 0.0, th.cos()] };
+                self.quad([a.0, b.0, c.0, d.0], [en; 4], [b0, b1, b1, b0], out_col);
+            }
+        }
+        // Hem.
+        let last = rings.len() - 1;
+        let b = rings[last].3;
+        for k in 0..segs {
+            let (a, bb) = (pt(last, k, false), pt(last, k + 1, false));
+            let (c, d) = (pt(last, k + 1, true), pt(last, k, true));
+            self.quad([a.0, bb.0, c.0, d.0], [[0.0, -1.0, 0.0]; 4], [b; 4], in_col);
+        }
+    }
+
+    /// A greatsword from the pommel end 'hilt' along 'dir', flat across 'flat'.
+    #[allow(clippy::too_many_arguments)]
+    fn sword(&mut self, hilt: V3, dir: V3, flat: V3, blade: f32, bind: Bind, steel: u32, dark: u32) {
+        let d = norm(dir);
+        let grip = 0.075;
+        let guard = add(hilt, mul(d, grip));
+        let tip = add(guard, mul(d, blade));
+        // Pommel + leather grip.
+        self.blob(hilt, [0.012, 0.012, 0.012], bind, dark);
+        self.tube(&[(hilt, 0.008, 0.008), (guard, 0.008, 0.008)], 6, flat, bind, dark);
+        // Cross-guard: a short bar across the flat.
+        let w = norm(cross(d, cross(flat, d)));
+        self.tube(&[(sub(guard, mul(w, 0.045)), 0.009, 0.009), (add(guard, mul(w, 0.045)), 0.009, 0.009)], 6, d, bind, dark);
+        // Blade: flat diamond section, the Claymore broad straight blade,
+        // narrowing only near the point.
+        let base = add(guard, mul(d, 0.01));
+        let shoulder = add(guard, mul(d, blade * 0.88));
+        self.tube(
+            &[(base, 0.024, 0.006), (shoulder, 0.021, 0.005), (tip, 0.002, 0.002)],
+            4,
+            w,
+            bind,
+            steel,
+        );
+    }
+}
+
+/// Body heights of the key landmarks (feet at 0, crown at ~1).
+mod h {
+    pub const HEAD: f32 = 0.935;
+    pub const NECK: f32 = 0.86;
+    pub const SHOULDER: f32 = 0.79;
+    pub const CHEST: f32 = 0.73;
+    pub const WAIST: f32 = 0.585;
+    pub const HIP: f32 = 0.50;
+    pub const KNEE: f32 = 0.27;
+    pub const ANKLE: f32 = 0.04;
+}
+
+/// Shoulder offset (right) of the arm joints, in body heights.
+pub const SHOULDER_X: f32 = 0.098;
+/// Hip offset (right) of the leg joints.
+pub const HIP_X: f32 = 0.038;
+
+/// Build the warrior mesh for a look.
+pub fn build(look: &Look) -> WarriorMesh {
+    let mut b = Builder { out: Vec::new() };
+    let wide = if look.kid { 1.0 / 0.92 } else { 1.0 }; // a boy's frame is stockier per height
+    let suit = pack(look.suit, 0.0);
+    let armor = pack(look.armor, 1.0);
+    let trim = pack([0.66, 0.68, 0.74], 1.0);
+    let skin = pack([0.93, 0.85, 0.79], 0.0);
+    let hair = pack(look.hair_rgb, 0.0);
+    let collar = pack([0.05, 0.05, 0.06], 0.0);
+    let cape_o = pack(look.cape_out, 0.0);
+    let cape_i = pack(look.cape_in, 0.0);
+    let steel = pack([0.70, 0.72, 0.78], 1.0);
+    let leather = pack([0.10, 0.08, 0.07], 0.0);
+    let x = [1.0, 0.0, 0.0];
+    let z = [0.0, 0.0, 1.0];
+
+    // --- Back sword (torso joint), hilt over the right shoulder. ---
+    let back_hilt = [0.085, 1.005, -0.075];
+    let back_dir = norm([-0.17, -1.0, -0.02]);
+    b.sword(back_hilt, back_dir, z, look.blade, rigid(1), steel, leather);
+    let back_count = b.out.len() as u32;
+
+    // --- Legs (5 right, 6 left): long and slim, dark plated greaves + boots. ---
+    for (j, sx) in [(5u32, 1.0f32), (6, -1.0)] {
+        let lx = sx * HIP_X * wide;
+        let bind = rigid(j);
+        b.tube(
+            &[
+                ([lx, h::HIP + 0.01, 0.0], 0.040 * wide, 0.044 * wide),
+                ([lx * 1.05, h::KNEE + 0.06, 0.004], 0.028 * wide, 0.030 * wide),
+                ([lx * 1.08, h::KNEE, 0.006], 0.024 * wide, 0.026 * wide),
+            ],
+            8,
+            z,
+            bind,
+            suit,
+        );
+        // Greave + boot from just over the knee to the ankle.
+        b.tube(
+            &[
+                ([lx * 1.08, h::KNEE + 0.035, 0.008], 0.031 * wide, 0.034 * wide),
+                ([lx * 1.1, h::KNEE - 0.07, 0.004], 0.027 * wide, 0.030 * wide),
+                ([lx * 1.12, h::ANKLE + 0.02, 0.0], 0.022 * wide, 0.024 * wide),
+            ],
+            8,
+            z,
+            bind,
+            armor,
+        );
+        // Knee cop in silver trim.
+        b.blob([lx * 1.08, h::KNEE + 0.01, 0.022], [0.022, 0.026, 0.016], bind, trim);
+        // Foot.
+        b.blob([lx * 1.12, 0.022, 0.028], [0.022 * wide, 0.022, 0.048], bind, armor);
+    }
+
+    // --- Hips + plated skirt (hip joint). ---
+    b.tube(
+        &[([0.0, h::HIP - 0.035, 0.0], 0.062 * wide, 0.048 * wide), ([0.0, h::WAIST, 0.0], 0.052 * wide, 0.040 * wide)],
+        10,
+        z,
+        rigid(0),
+        suit,
+    );
+    let tau = std::f32::consts::TAU;
+    if !look.kid {
+        // Tassets: dark plates flaring from the belt over the hips.
+        b.shell(
+            &[
+                ([0.0, h::WAIST + 0.005, 0.0], 0.060, 0.047, rigid(0)),
+                ([0.0, h::HIP - 0.035, -0.004], 0.080, 0.064, rigid(0)),
+            ],
+            0.0,
+            tau,
+            14,
+            0.006,
+            armor,
+            armor,
+        );
+        b.tube(&[([0.0, h::WAIST, 0.0], 0.058, 0.046), ([0.0, h::WAIST + 0.016, 0.0], 0.056, 0.044)], 12, z, rigid(0), trim);
+    } else {
+        // Raki: a belted tunic skirt.
+        b.shell(
+            &[
+                ([0.0, h::WAIST + 0.01, 0.0], 0.06 * wide, 0.048 * wide, rigid(0)),
+                ([0.0, h::HIP - 0.06, 0.0], 0.078 * wide, 0.064 * wide, rigid(0)),
+            ],
+            0.0,
+            tau,
+            12,
+            0.006,
+            suit,
+            suit,
+        );
+    }
+
+    // --- Torso (joint 1): narrow waist, chest, shoulders; white bodysuit. ---
+    b.tube(
+        &[
+            ([0.0, h::WAIST - 0.01, 0.0], 0.050 * wide, 0.040 * wide),
+            ([0.0, h::CHEST - 0.05, 0.004], 0.058 * wide, 0.044 * wide),
+            ([0.0, h::CHEST, 0.010], 0.068 * wide, 0.050 * wide),
+            ([0.0, h::SHOULDER + 0.01, 0.0], 0.082 * wide, 0.042 * wide),
+            ([0.0, h::NECK - 0.015, 0.0], 0.030, 0.028),
+        ],
+        12,
+        z,
+        rigid(1),
+        suit,
+    );
+    if !look.kid {
+        // Breastplate band over the chest.
+        b.shell(
+            &[
+                ([0.0, h::SHOULDER + 0.005, 0.004], 0.078, 0.046, rigid(1)),
+                ([0.0, h::CHEST + 0.01, 0.012], 0.071, 0.052, rigid(1)),
+            ],
+            0.25,
+            std::f32::consts::PI - 0.25,
+            8,
+            0.005,
+            armor,
+            armor,
+        );
+    }
+    // Black high collar.
+    b.tube(&[([0.0, h::NECK - 0.02, 0.0], 0.028, 0.027), ([0.0, h::NECK + 0.03, 0.002], 0.026, 0.025)], 8, z, rigid(1), collar);
+
+    // --- Cape (torso at the shoulders, hem on joint 7). ---
+    let cape_len = if look.kid { 0.42 } else { 0.70 };
+    let steps = 5;
+    let mut rings = Vec::new();
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let y = h::SHOULDER + 0.012 - t * cape_len;
+        let rx = (0.090 + 0.045 * t) * wide;
+        let rz = 0.046 + 0.045 * t;
+        let cz = -0.012 - 0.04 * t;
+        rings.push(([0.0, y, cz], rx, rz, Bind(1, 7, t.powf(1.3))));
+    }
+    b.shell(&rings, std::f32::consts::PI + 0.12, tau - 0.12, 12, 0.006, cape_o, cape_i);
+
+    // --- Arms (3 sword arm right, 4 off arm left). ---
+    for (j, sx) in [(3u32, 1.0f32), (4, -1.0)] {
+        let bind = rigid(j);
+        let sh = [sx * SHOULDER_X * wide, h::SHOULDER - 0.01, 0.0];
+        let el = [sx * (SHOULDER_X + 0.018) * wide, h::SHOULDER - 0.14, -0.01];
+        let wr = if j == 3 {
+            [sx * (SHOULDER_X + 0.02) * wide, h::SHOULDER - 0.255, 0.04]
+        } else {
+            [sx * (SHOULDER_X + 0.026) * wide, h::SHOULDER - 0.265, 0.005]
+        };
+        b.tube(&[(sh, 0.026, 0.026), (el, 0.020, 0.020)], 7, z, bind, suit);
+        // Gauntlet from elbow to wrist, and the fist.
+        b.tube(&[(el, 0.022, 0.022), (wr, 0.019, 0.019)], 7, z, bind, armor);
+        b.blob(add(wr, [0.0, -0.018, 0.004]), [0.016, 0.02, 0.016], bind, armor);
+        if look.pauldron > 0.0 {
+            // Big rounded pauldron, two layered plates, silver lip.
+            let p = look.pauldron;
+            let c = [sx * (SHOULDER_X + 0.012), h::SHOULDER + 0.012, -0.004];
+            b.blob(c, [0.050 * p, 0.034 * p, 0.050 * p], bind, armor);
+            b.blob(add(c, [sx * 0.012, -0.03 * p, 0.0]), [0.046 * p, 0.022 * p, 0.046 * p], bind, armor);
+            b.blob(add(c, [sx * 0.018, -0.047 * p, 0.0]), [0.038 * p, 0.010 * p, 0.040 * p], bind, trim);
+        }
+    }
+
+    // --- Head (joint 2): pale skin, silver eyes, hair cap + style. ---
+    let hb = rigid(2);
+    b.blob([0.0, h::HEAD - 0.005, 0.006], [0.040, 0.054, 0.046], hb, skin);
+    // Silver eyes: two tiny cold-white dots, visible only up close.
+    for sx in [1.0f32, -1.0] {
+        b.blob([sx * 0.016, h::HEAD + 0.004, 0.045], [0.007, 0.004, 0.004], hb, pack([0.86, 0.90, 0.98], 1.0));
+    }
+    // Cap over crown and back of the head, and the fringe.
+    b.blob([0.0, h::HEAD + 0.014, -0.006], [0.046, 0.054, 0.050], hb, hair);
+    b.blob([0.0, h::HEAD + 0.03, 0.030], [0.040, 0.020, 0.022], hb, hair);
+    let open = 1.15; // half-angle of the open face
+    let front = std::f32::consts::FRAC_PI_2;
+    let (len, flare) = match look.hair {
+        Hair::Bob => (0.075, 0.012),
+        Hair::Long => (0.15, 0.022),
+        Hair::Short => (0.035, 0.004),
+        Hair::Tail => (0.04, 0.006),
+    };
+    let mut hr = Vec::new();
+    for i in 0..=3 {
+        let t = i as f32 / 3.0;
+        let follow = if look.hair == Hair::Long { t * 0.6 } else { 0.0 };
+        hr.push(([0.0, h::HEAD + 0.02 - t * len, -0.006 - t * 0.01], 0.049 + flare * t, 0.052 + flare * t, Bind(2, 1, follow)));
+    }
+    b.shell(&hr, front + open, front + tau - open, 10, 0.006, hair, hair);
+    if look.hair == Hair::Tail {
+        b.tube(
+            &[
+                ([0.0, h::HEAD + 0.01, -0.05], 0.018, 0.016),
+                ([0.0, h::HEAD - 0.08, -0.065], 0.016, 0.014),
+                ([0.0, h::HEAD - 0.20, -0.075], 0.006, 0.006),
+            ],
+            6,
+            x,
+            Bind(2, 1, 0.5),
+            hair,
+        );
+    }
+    let body_end = b.out.len() as u32;
+
+    // --- Sword in hand (sword arm): tip low and forward, the settei carry. ---
+    let hand = [SHOULDER_X + 0.02, h::SHOULDER - 0.275, 0.045];
+    let dir = norm([0.06, -0.92, 0.38]);
+    b.sword(sub(hand, mul(dir, 0.03)), dir, x, look.blade, rigid(3), steel, leather);
+    let total = b.out.len() as u32;
+    WarriorMesh {
+        verts: b.out,
+        sheathed: (0, body_end),
+        drawn: (back_count, total - back_count),
+    }
+}
+
+/// Model-space pivots per joint (see Builder::vert for the axis swap).
+fn pivots() -> [V3; JOINTS] {
+    let m = |v: V3| [-v[2], v[1], -v[0]];
+    [
+        m([0.0, h::HIP, 0.0]),
+        m([0.0, h::WAIST, 0.0]),
+        m([0.0, h::NECK, 0.0]),
+        m([SHOULDER_X, h::SHOULDER, 0.0]),
+        m([-SHOULDER_X, h::SHOULDER, 0.0]),
+        m([HIP_X, h::HIP, 0.0]),
+        m([-HIP_X, h::HIP, 0.0]),
+        m([0.0, h::SHOULDER, -0.02]),
+    ]
+}
+
+/// p' = Ry(yaw) * Rz(roll) * (p - pivot) + pivot + d, rows of a 3x4.
+fn joint(pivot: V3, d: V3, yaw: f32, roll: f32) -> [f32; 12] {
+    let (sy, cy) = yaw.sin_cos();
+    let (sr, cr) = roll.sin_cos();
+    let ry = [[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]];
+    let rz = [[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]];
+    let mut r = [[0.0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = (0..3).map(|k| ry[i][k] * rz[k][j]).sum();
+        }
+    }
+    let rp = [dot(r[0], pivot), dot(r[1], pivot), dot(r[2], pivot)];
+    let t = add(sub(pivot, rp), d);
+    [
+        r[0][0], r[0][1], r[0][2], t[0],
+        r[1][0], r[1][1], r[1][2], t[1],
+        r[2][0], r[2][1], r[2][2], t[2],
+    ]
+}
+
+/// Joint palette for the warrior, driven by the same fight clips as the
+/// procedural skeleton. Deltas are taken in a facing-0 pose frame (x =
+/// forward, z = right) and mapped to model space (forward -X, right -Z), so
+/// swings go toward the target whatever the hex facing or camera yaw.
+pub fn warrior_palette(p: &PoseInput) -> [[f32; 12]; JOINTS] {
+    let at = |q: &PoseInput| pose_fighter(&PoseInput { x: 0.0, z: 0.0, facing: 0, cam_yaw: 0, ..*q });
+    let posed = at(p);
+    // Rest keeps 'acting' so the actor's raised-arm offset does not swing the
+    // long blade up; a small lift (below) reads as the drawn guard instead.
+    let rest = at(&PoseInput { time: 0.0, hurt: false, clip: FightClip::Idle, clip_u: 0.0, ..*p });
+    let s = p.size.max(1e-3);
+    let piv = pivots();
+    let d = |i: usize| [-(posed[i].x - rest[i].x) / s, (posed[i].y - rest[i].y) / s, -(posed[i].z - rest[i].z) / s];
+    let dyaw = |i: usize| posed[i].yaw - rest[i].yaw;
+    let dlean = |i: usize| posed[i].lean - rest[i].lean;
+    let mut out = [[0.0; 12]; JOINTS];
+    out[0] = joint(piv[0], d(0), dyaw(0), 0.0);
+    // Torso: half the yaw whip (arms pivot apart), lean as a pitch.
+    out[1] = joint(piv[1], d(1), dyaw(1) * 0.5, dlean(1) * 0.5);
+    out[2] = joint(piv[2], d(2), dyaw(2), dlean(2) * 0.4);
+    // Sword arm: lean drives the swing (negative lean raises the blade).
+    let raise = if p.acting { 0.18 } else { 0.0 };
+    out[3] = joint(piv[3], d(3), dyaw(3) * 0.6, dlean(3) * 1.6 - raise);
+    out[4] = joint(piv[4], d(4), dyaw(4) * 0.5, dlean(4) * 0.8);
+    out[5] = joint(piv[5], d(5), 0.0, dlean(5) * 0.5);
+    out[6] = joint(piv[6], d(6), 0.0, dlean(6) * 0.5);
+    // Cape hem: follows the torso, lags behind motion and billows.
+    let body = d(1);
+    let speed = (body[0] * body[0] + body[2] * body[2]).sqrt();
+    let t = p.time;
+    let hem = [
+        body[0] * 0.45 + 0.010 * (t * 1.7).sin() + speed * 0.6,
+        body[1] + speed * 0.25,
+        body[2] * 0.45 + 0.012 * (t * 1.3).cos(),
+    ];
+    out[7] = joint(piv[7], hem, dyaw(1) * 0.3, 0.0);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::Side;
+
+    fn input(clip: FightClip, u: f32) -> PoseInput {
+        PoseInput {
+            x: 3.0,
+            z: -2.0,
+            size: 1.6,
+            facing: 2,
+            cam_yaw: 1,
+            time: 0.0,
+            color: [1.0; 3],
+            side: Side::Player,
+            acting: false,
+            hurt: false,
+            trans: 0,
+            clip,
+            clip_u: u,
+        }
+    }
+
+    fn apply(m: &[f32; 12], p: V3) -> V3 {
+        [
+            m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+            m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+            m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+        ]
+    }
+
+    #[test]
+    fn tall_slim_and_on_its_feet() {
+        let m = build(&CLARE);
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for v in &m.verts[..m.sheathed.1 as usize] {
+            for i in 0..3 {
+                lo[i] = lo[i].min(v.0[i]);
+                hi[i] = hi[i].max(v.0[i]);
+            }
+        }
+        assert!(lo[1] > -0.01 && lo[1] < 0.02, "feet on the ground: {lo:?}");
+        assert!(hi[1] > 0.98 && hi[1] < 1.10, "about one unit tall: {hi:?}");
+        // Slim: shoulder span with pauldrons well under half the height.
+        assert!(hi[2] - lo[2] < 0.36, "width {:?}", hi[2] - lo[2]);
+        assert_eq!(m.verts.len() % 3, 0);
+        assert!(m.verts.len() < 16_000, "board-cheap: {}", m.verts.len());
+    }
+
+    #[test]
+    fn sheathed_and_drawn_share_the_body() {
+        let m = build(&CLARE);
+        assert_eq!(m.sheathed.0, 0);
+        let body_end = m.sheathed.1;
+        assert!(m.drawn.0 > 0 && m.drawn.0 < body_end);
+        assert_eq!((m.drawn.0 + m.drawn.1) as usize, m.verts.len());
+        assert!(blade_drawn(true, FightClip::Idle));
+        assert!(blade_drawn(false, FightClip::Slash));
+        assert!(!blade_drawn(false, FightClip::Idle));
+    }
+
+    #[test]
+    fn party_looks_vary_but_share_the_base() {
+        let clare = look_for("clare");
+        assert_eq!(clare, CLARE);
+        assert_ne!(look_for("miria").hair, clare.hair);
+        assert!(look_for("raki").kid && look_for("raki").pauldron == 0.0);
+        assert!(build(&look_for("deneve")).verts.len() > build(&clare).verts.len() / 2);
+    }
+
+    #[test]
+    fn idle_palette_is_identity() {
+        let pal = warrior_palette(&input(FightClip::Idle, 0.0));
+        for (i, m) in pal.iter().enumerate().take(7) {
+            let p = [0.1, 0.5, -0.07];
+            let q = apply(m, p);
+            for k in 0..3 {
+                assert!((q[k] - p[k]).abs() < 1e-4, "joint {i}: {q:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn slash_swings_the_blade_forward_and_up() {
+        let m = build(&CLARE);
+        let tip = m.verts.last().unwrap().0;
+        let pal = warrior_palette(&input(FightClip::Slash, 0.2));
+        let q = apply(&pal[3], tip);
+        assert!(q[1] > tip[1] + 0.1, "tip rises: {tip:?} -> {q:?}");
+    }
+}
