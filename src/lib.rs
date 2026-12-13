@@ -14,13 +14,13 @@ pub mod fx;
 pub mod game;
 pub mod gpu;
 pub mod hex;
+pub mod terrain;
 pub mod hud;
 pub mod io;
 pub mod iso;
 pub mod prism;
 pub mod rng;
 pub mod skel;
-pub mod terrain;
 pub mod world;
 
 pub use app::run;
