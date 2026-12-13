@@ -223,7 +223,7 @@ fn vs_main(v: Vertex) -> VSOut {
         let zoom = globals.origin_zoom.z;
         let cx = globals.origin_zoom.x + (c.x - c.z) * 0.8660254 * zoom;
         let cy = globals.origin_zoom.y + (c.x + c.z) * 0.5 * zoom;
-        let top = cy - locals.mat.z * locals.mat.w * 0.62 * zoom;
+        let top = cy - locals.mat.z * locals.mat.w * 0.42 * zoom;
         o.rel = vec4<f32>(
             cx / max(globals.screen.x, 1.0) * 2.0 - 1.0,
             1.0 - top / max(globals.screen.y, 1.0) * 2.0,
