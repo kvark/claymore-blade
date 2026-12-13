@@ -86,7 +86,7 @@ pub struct Splash {
 }
 
 /// Crit splash length: three held frames over a quarter second.
-pub const SPLASH_LIFE: f32 = 0.25;
+pub const SPLASH_LIFE: f32 = 0.20;
 pub const SPLASH_FRAMES: u32 = 3;
 
 impl Splash {
@@ -101,10 +101,17 @@ impl Splash {
 /// seconds) before contact. Hit FX, outcome words and the defender's flinch
 /// emitted on the swing's frame wait for it. Fits inside the 0.3 s enemy beat.
 pub const STRIKE_WINDUP: f32 = 0.09;
-/// A Slash replayed this soon after the same unit's previous one (the yoma
-/// claw telegraph, then its resolve) has already wound up: it starts at
-/// contact and nothing is deferred.
-pub const SLASH_REPLAY_WINDOW: f32 = 1.0;
+/// Battle camera push-in on contact: zoom gain toward the hit (fraction of
+/// the current zoom) per outcome, its rise / ease-back (wall seconds), the
+/// drift of the hit toward the board centre at full push, and how much of it
+/// survives under an active cut-in (which owns the camera).
+pub const PUNCH_HIT: f32 = 0.035;
+pub const PUNCH_SOLID: f32 = 0.05;
+pub const PUNCH_KILL: f32 = 0.06;
+pub const PUNCH_IN: f32 = 0.06;
+pub const PUNCH_OUT: f32 = 0.32;
+pub const PUNCH_DRIFT: f32 = 0.08;
+pub const PUNCH_UNDER_CUTIN: f32 = 0.3;
 /// Hex-to-hex glide length (sim seconds), inside the 0.3 s enemy beat.
 pub const GLIDE_TIME: f32 = 0.26;
 /// Longer jumps (loads, teleports) snap instead of gliding.
@@ -140,6 +147,15 @@ enum Deferred {
     Clip { unit: String, clip: FightClip },
 }
 
+/// Camera push-in toward a hit point (normalized screen).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Punch {
+    pub x: f32,
+    pub y: f32,
+    pub amt: f32,
+    pub t0: f32,
+}
+
 /// An eased hex-to-hex move shown after the rules already placed the unit.
 #[derive(Clone, Debug)]
 pub struct Glide {
@@ -157,9 +173,11 @@ pub struct Fx {
     pub wipe: f32,
     pub glides: Vec<Glide>,
     seen: Vec<(String, Axial)>,
+    pub punch: Option<Punch>,
     strike_gate: Option<f32>,
     deferred: Vec<(f32, Deferred)>,
-    last_slash: Vec<(String, f32)>,
+    /// Enemy whose claw telegraph is armed: its resolve Slash skips the windup.
+    telegraphed: Option<String>,
     pub splash: Option<Splash>,
     pub trauma: f32,
     pub hitstop: f32,
@@ -179,9 +197,10 @@ impl Default for Fx {
             wipe: 0.0,
             glides: Vec::new(),
             seen: Vec::new(),
+            punch: None,
             strike_gate: None,
             deferred: Vec::new(),
-            last_slash: Vec::new(),
+            telegraphed: None,
             splash: None,
             trauma: 0.0,
             hitstop: 0.0,
@@ -230,7 +249,9 @@ impl Fx {
                 Deferred::Clip { unit, clip } => self.clips.play(&unit, clip, now),
             }
         }
-        self.last_slash.retain(|(_, t)| now - *t < SLASH_REPLAY_WINDOW);
+        if self.punch.is_some_and(|p| self.wall - p.t0 >= PUNCH_IN + PUNCH_OUT) {
+            self.punch = None;
+        }
         self.glides.retain(|g| now - g.t0 < GLIDE_TIME);
         self.trauma = (self.trauma - sim * 1.8).max(0.0);
         self.flash = (self.flash - sim * 4.5).max(0.0);
@@ -299,6 +320,10 @@ impl Fx {
     }
 
     pub fn emit_hit(&mut self, x: f32, y: f32, dmg: i32, kind: &str) {
+        // Everything a swing emits on its own frame lands at contact, the
+        // "windup" streak included: it is the blade's trail at the target, so
+        // drawing it during the draw-back would show the cut before the blade
+        // moves. Intended, and covered by cut_contact_waits_for_the_windup.
         if let Some(at) = self.strike_gate {
             self.deferred.push((at, Deferred::Hit { x, y, dmg, kind: kind.to_string() }));
             return;
@@ -325,13 +350,13 @@ impl Fx {
             // The swing streak at the target: a light kick, the hit itself shakes.
             "windup" => (
                 "kenney/fx/slash.png",
-                [0.82, 0.18, 0.14, 1.0],
+                [0.82, 0.18, 0.14, 0.55],
                 0.12,
                 0.08,
             ),
             _ => (
                 "kenney/fx/slash.png",
-                [0.82, 0.18, 0.14, 1.0],
+                [0.82, 0.18, 0.14, 0.7],
                 0.42,
                 0.16,
             ),
@@ -345,18 +370,20 @@ impl Fx {
         if kind == "hit" || kind == "death" {
             let stop = if kind == "death" { HITSTOP_KILL } else { HITSTOP_HIT };
             self.hitstop = self.hitstop.max(stop);
+            self.push_camera(x, y, if kind == "death" { PUNCH_KILL } else { PUNCH_HIT });
         }
-        self.spawn_burst(x, y, if kind == "death" { 0.16 } else { 0.11 }, sprite, tint, 0.32);
+        // Smaller, shorter bursts so the bodies read through the impact.
+        self.spawn_burst(x, y, if kind == "death" { 0.12 } else { 0.08 }, sprite, tint, 0.24);
         if kind == "hit" || kind == "death" {
             self.spawn_burst(
                 x + 0.01,
                 y,
-                0.09,
+                0.07,
                 "kenney/fx/slash2.png",
-                [0.9, 0.85, 0.78, 0.85],
-                0.22,
+                [0.9, 0.85, 0.78, 0.6],
+                0.16,
             );
-            for _ in 0..8 {
+            for _ in 0..6 {
                 self.spawn_p(x, y, 0.035, "kenney/fx/spark.png", [0.92, 0.55, 0.28, 0.95], 0.4);
             }
         }
@@ -418,6 +445,7 @@ impl Fx {
             // Crit punch: a SOLID lands harder than a plain hit.
             self.add_trauma(SOLID_TRAUMA);
             self.hitstop = self.hitstop.max(HITSTOP_SOLID);
+            self.push_camera(x, y, PUNCH_SOLID);
         }
         self.floaters.push(Floater {
             x: x - 0.03,
@@ -555,10 +583,11 @@ impl Fx {
     pub fn play_clip(&mut self, unit: &str, clip: FightClip) {
         match clip {
             FightClip::Slash => {
-                let replay = self.last_slash.iter().any(|(u, _)| u == unit);
-                self.last_slash.retain(|(u, _)| u != unit);
-                self.last_slash.push((unit.to_string(), self.time));
+                // Only the enemy resolve that follows its own armed telegraph
+                // skips the windup; a player's back-to-back Cuts both wind up.
+                let replay = self.telegraphed.as_deref() == Some(unit);
                 if replay {
+                    self.telegraphed = None;
                     // Already wound up during the telegraph: start at contact.
                     self.clips.play(unit, clip, self.time - STRIKE_WINDUP);
                 } else {
@@ -603,6 +632,48 @@ impl Fx {
         let g = self.glides.iter().find(|g| g.unit == unit)?;
         let u = ((self.time - g.t0) / GLIDE_TIME).clamp(0.0, 1.0);
         (u < 1.0).then(|| (g.from, g.to, ease_in_out(u), u))
+    }
+
+    /// Which enemy has a claw telegraph armed right now (Game::tick feeds it
+    /// from enemy_tell before the tell resolves).
+    pub fn note_telegraph(&mut self, unit: Option<&str>) {
+        self.telegraphed = unit.map(str::to_string);
+    }
+
+    /// Drop any strike still waiting for contact (combat ended mid-windup):
+    /// nothing fires late on the next screen.
+    pub fn drop_strikes(&mut self) {
+        self.deferred.clear();
+        self.strike_gate = None;
+        self.telegraphed = None;
+        self.punch = None;
+    }
+
+    /// Effects still waiting for a swing's contact.
+    pub fn pending_strikes(&self) -> usize {
+        self.deferred.len()
+    }
+
+    fn push_camera(&mut self, x: f32, y: f32, amt: f32) {
+        // A stronger hit inside a live push takes it over; weaker ones don't restart it.
+        if let Some(p) = self.punch {
+            if self.wall - p.t0 < PUNCH_IN + PUNCH_OUT && p.amt >= amt {
+                return;
+            }
+        }
+        self.punch = Some(Punch { x, y, amt, t0: self.wall });
+    }
+
+    /// Current push-in: hit point and zoom gain (quick ease-out in, eased back).
+    pub fn punch_now(&self) -> Option<(f32, f32, f32)> {
+        let p = self.punch?;
+        let t = self.wall - p.t0;
+        let k = if t < PUNCH_IN {
+            ease_out(t / PUNCH_IN)
+        } else {
+            1.0 - ease_in_out((t - PUNCH_IN) / PUNCH_OUT)
+        };
+        (k > 0.0).then_some((p.x, p.y, p.amt * k))
     }
 
     pub fn start_wipe(&mut self) {
@@ -778,16 +849,64 @@ mod tests {
     }
 
     #[test]
-    fn replayed_claw_starts_at_contact_without_delay() {
+    fn telegraphed_claw_starts_at_contact_without_delay() {
         let mut fx = Fx::default();
         fx.play_clip("yoma", FightClip::Slash); // telegraph
         fx.tick(0.05);
-        fx.tick(0.05);
+        fx.note_telegraph(Some("yoma"));
         fx.play_clip("yoma", FightClip::Slash); // resolve
         fx.emit_hit(0.5, 0.5, 4, "hit");
         assert!(fx.trauma > 0.0, "resolve hit is immediate");
         let (_, u) = fx.clip_of("yoma");
         assert!((u - crate::skel::SLASH_CONTACT_U).abs() < 1e-3);
+    }
+
+    #[test]
+    fn player_double_cut_winds_up_both_times() {
+        let mut fx = Fx::default();
+        fx.play_clip("clare", FightClip::Slash);
+        fx.tick(0.05);
+        fx.tick(0.05);
+        fx.play_clip("clare", FightClip::Slash);
+        fx.emit_hit(0.5, 0.5, 4, "hit");
+        assert_eq!(fx.pending_strikes(), 1, "second Cut still waits for contact");
+        assert!(fx.clip_of("clare").1 < 0.01);
+    }
+
+    #[test]
+    fn camera_pushes_in_on_contact_and_eases_back() {
+        let mut fx = Fx::default();
+        assert!(fx.punch_now().is_none());
+        fx.emit_hit(0.4, 0.5, 9, "hit");
+        fx.tick(PUNCH_IN);
+        let (_, _, hit) = fx.punch_now().expect("push");
+        assert!((hit - PUNCH_HIT).abs() < 0.005);
+        fx.emit_outcome(0.4, 0.5, "solid", 9);
+        fx.tick(PUNCH_IN);
+        let (_, _, solid) = fx.punch_now().unwrap();
+        assert!(solid > hit && solid <= PUNCH_SOLID + 1e-4, "SOLID pushes harder");
+        for _ in 0..8 {
+            fx.tick(0.05);
+        }
+        assert!(fx.punch_now().is_none() && fx.punch.is_none(), "eased back");
+        fx.emit_hit(0.4, 0.5, 9, "death");
+        fx.tick(PUNCH_IN);
+        assert!(fx.punch_now().unwrap().2 > PUNCH_SOLID, "kill pushes hardest");
+    }
+
+    #[test]
+    fn drop_strikes_discards_a_pending_contact() {
+        let mut fx = Fx::default();
+        fx.play_clip("clare", FightClip::Slash);
+        fx.emit_hit(0.5, 0.5, 9, "hit");
+        fx.emit_outcome(0.5, 0.5, "solid", 9);
+        assert_eq!(fx.pending_strikes(), 2);
+        fx.drop_strikes();
+        for _ in 0..4 {
+            fx.tick(0.05);
+        }
+        assert_eq!(fx.trauma, 0.0);
+        assert!(fx.floaters.is_empty() && fx.splash.is_none() && fx.punch.is_none());
     }
 
     #[test]

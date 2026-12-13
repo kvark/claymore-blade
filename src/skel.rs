@@ -107,6 +107,13 @@ fn pulse(u: f32, peak: f32) -> f32 {
     }
 }
 
+/// Board-scale pose amplitudes (fractions of figure size / radians).
+pub const WINDUP_BACK: f32 = 0.20;
+pub const WINDUP_RAISE: f32 = 1.5;
+pub const WINDUP_TWIST: f32 = 0.75;
+pub const LUNGE_STEP: f32 = 0.24;
+pub const KNOCKBACK: f32 = 0.40;
+
 /// Slash clip phase where the blade lands: the windup fills the first
 /// STRIKE_WINDUP seconds of the clip.
 pub const SLASH_CONTACT_U: f32 = crate::fx::STRIKE_WINDUP / 0.42;
@@ -161,22 +168,25 @@ fn apply_clip(
         FightClip::Slash => {
             // Windup: blade (claw) drawn back over the shoulder, torso coiled,
             // until contact at SLASH_CONTACT_U; then it snaps out of it.
+            // Board-scale read: the blade swings up and back behind the head
+            // (negative lean raises it), the body twists away and sits back.
             let w = slash_windup(u);
-            bones[3].x -= fwd_x * w * s * 0.09;
-            bones[3].z -= fwd_z * w * s * 0.09;
-            bones[3].y += w * s * 0.11;
-            bones[3].yaw -= w * 0.85;
-            bones[3].lean += w * 0.75;
+            bones[3].x -= fwd_x * w * s * WINDUP_BACK;
+            bones[3].z -= fwd_z * w * s * WINDUP_BACK;
+            bones[3].y += w * s * 0.06;
+            bones[3].yaw -= w * WINDUP_TWIST * 1.4;
+            bones[3].lean -= w * WINDUP_RAISE;
             bones[3].glow = (bones[3].glow + w * 0.25).min(1.2);
-            bones[1].yaw -= w * 0.30;
-            bones[1].lean -= w * 0.08;
-            bones[1].x -= fwd_x * w * s * 0.025;
-            bones[1].z -= fwd_z * w * s * 0.025;
-            bones[2].x -= fwd_x * w * s * 0.02;
-            bones[2].z -= fwd_z * w * s * 0.02;
-            bones[4].x += fwd_x * w * s * 0.03;
-            bones[4].z += fwd_z * w * s * 0.03;
-            bones[0].y -= w * s * 0.012;
+            bones[1].yaw -= w * WINDUP_TWIST;
+            bones[1].lean -= w * 0.30;
+            for (i, back) in [(0usize, 0.04f32), (1, 0.08), (2, 0.11), (4, 0.02)] {
+                bones[i].x -= fwd_x * w * s * back;
+                bones[i].z -= fwd_z * w * s * back;
+            }
+            bones[2].yaw -= w * WINDUP_TWIST * 0.5;
+            bones[0].y -= w * s * 0.035;
+            bones[5].x += fwd_x * w * s * 0.05;
+            bones[5].z += fwd_z * w * s * 0.05;
             // Strike phase re-times the old swing to start at contact.
             let su = ((u - SLASH_CONTACT_U) / (1.0 - SLASH_CONTACT_U)).max(0.0);
             if enemy {
@@ -200,6 +210,21 @@ fn apply_clip(
             } else {
                 // Quicksword snap: early peak, short reach, sharp arm/torso whip.
                 let k = if u < SLASH_CONTACT_U { 0.0 } else { strike_snap(su) };
+                // Lunge step into the strike: the whole body drives forward,
+                // lead leg planted ahead, torso pitched over it, blade chopping down.
+                let step = k * s * LUNGE_STEP;
+                for b in bones.iter_mut() {
+                    b.x += fwd_x * step;
+                    b.z += fwd_z * step;
+                }
+                bones[5].x += fwd_x * k * s * 0.10;
+                bones[5].z += fwd_z * k * s * 0.10;
+                bones[6].x -= fwd_x * k * s * 0.05;
+                bones[6].z -= fwd_z * k * s * 0.05;
+                bones[1].lean += k * 0.35;
+                bones[2].lean += k * 0.20;
+                bones[0].y -= k * s * 0.04;
+                bones[3].lean += k * 1.10;
                 let reach = k * s * 0.15;
                 bones[1].yaw += k * 0.62;
                 bones[1].lean += k * 0.05;
@@ -313,12 +338,18 @@ fn apply_clip(
         FightClip::Hurt => {
             // Real flinch: crumple, twist, head tuck, arm flail — not a tint.
             let k = hurt_recoil(u);
-            let impact = if enemy { 1.45 } else { 1.0 };
-            let back = k * s * 0.28 * impact;
+            let impact = if enemy { 1.30 } else { 1.0 };
+            let back = k * s * KNOCKBACK * impact;
             for b in bones.iter_mut() {
                 b.x -= fwd_x * back;
                 b.z -= fwd_z * back;
             }
+            // Knocked off balance: shoulders and head thrown back past the hips.
+            for (i, extra) in [(1usize, 0.07f32), (2, 0.13), (3, 0.05), (4, 0.05)] {
+                bones[i].x -= fwd_x * k * s * extra * impact;
+                bones[i].z -= fwd_z * k * s * extra * impact;
+            }
+            bones[1].lean -= k * 0.35 * impact;
             bones[0].y -= k * s * 0.055 * impact;
             bones[1].lean -= k * 0.48 * impact;
             bones[1].yaw += k * 0.40 * impact;
