@@ -96,6 +96,7 @@ const TOON_SOFT: f32 = 0.035;
 const YOMA_RIM_POW: f32 = 4.0;
 const YOMA_RIM_EDGE: f32 = 0.75;
 const YOMA_RIM_LIGHT_FLOOR: f32 = 0.25;
+const WARRIOR_LAMP: f32 = 0.12;
 const TOON_LEVELS: vec3<f32> = vec3<f32>(0.20, 0.58, 1.0);
 
 fn unpack_joints(raw: u32) -> vec4<u32> {
@@ -158,8 +159,11 @@ fn vs_main(v: Vertex) -> VSOut {
     let vc = vec4<f32>(f32(v.color & 0xFFu), f32((v.color >> 8u) & 0xFFu), f32((v.color >> 16u) & 0xFFu), f32(v.color >> 24u)) / 255.0;
     let albedo = locals.color.xyz * vc.xyz;
     var lit = albedo * (0.16 + 0.62 * sun);
-    lit += lamp(p, n, globals.lamp0, globals.lamp0c);
-    lit += lamp(p, n, globals.lamp1, globals.lamp1c);
+    // Warriors (mat.z = 1) take only WARRIOR_LAMP of the actor / hover lamps,
+    // so the dark cape and gunmetal stay dark under the actor lamp.
+    let lamp_k = mix(1.0, WARRIOR_LAMP, clamp(locals.mat.z, 0.0, 1.0));
+    lit += lamp(p, n, globals.lamp0, globals.lamp0c) * lamp_k;
+    lit += lamp(p, n, globals.lamp1, globals.lamp1c) * lamp_k;
     lit += albedo * locals.pose.w;
     // Plate and blade: a cold, tight sun glint (metal in vc.w).
     let glint = pow(max(dot(reflect(-sun_dir, n), VIEW), 0.0), 10.0);

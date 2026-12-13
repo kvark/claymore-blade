@@ -162,7 +162,7 @@ impl Renderer {
                 let locals = HuntLocal {
                     world: [x, ground, z, scale * WARRIOR_WIDTH],
                     color: [cr, cg, cb, scale],
-                    pose: [face.cos(), face.sin(), 0.0, glow * 0.3 + WARRIOR_GLOW],
+                    pose: [face.cos(), face.sin(), 0.0, 0.0],
                     rim: [body.rim[0], body.rim[1], body.rim[2], body.rim[3].min(WARRIOR_RIM_MAX)],
                     mat: [0.0, 0.0, WARRIOR_KEEP_ALBEDO, 0.0],
                     joints: crate::warrior::warrior_palette(&pose_in),
@@ -465,8 +465,6 @@ pub(super) const WARRIOR_SCALE: f32 = VIKA_SCALE;
 pub(super) const WARRIOR_WIDTH: f32 = 1.0;
 /// Per-draw tint: the per-vertex albedo carries the palette.
 pub(super) const WARRIOR_TINT: [f32; 3] = [1.0, 1.0, 1.0];
-/// Small unlit lift so the dark plate keeps a readable value on moss.
-pub(super) const WARRIOR_GLOW: f32 = 0.04;
 /// hunt.wgsl fighter mat.z: keep the painted albedo under Clare's silver rim
 /// (the vika-era steel roll-off washed the whole body to one grey).
 pub(super) const WARRIOR_KEEP_ALBEDO: f32 = 1.0;

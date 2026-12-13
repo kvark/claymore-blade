@@ -50,9 +50,9 @@ pub const CLARE: Look = Look {
     hair: Hair::Bob,
     hair_rgb: [0.96, 0.90, 0.66],
     suit: [0.84, 0.84, 0.88],
-    armor: [0.17, 0.18, 0.22],
-    cape_out: [0.30, 0.28, 0.36],
-    cape_in: [0.62, 0.60, 0.70],
+    armor: [0.12, 0.13, 0.16],
+    cape_out: [0.07, 0.065, 0.095],
+    cape_in: [0.46, 0.44, 0.52],
     pauldron: 1.0,
     blade: 0.62,
     kid: false,
@@ -65,24 +65,24 @@ pub fn look_for(template_id: &str) -> Look {
         "miria" => Look {
             hair: Hair::Long,
             hair_rgb: [0.84, 0.84, 0.88],
-            cape_out: [0.20, 0.24, 0.32],
-            cape_in: [0.50, 0.56, 0.66],
+            cape_out: [0.08, 0.10, 0.15],
+            cape_in: [0.38, 0.43, 0.52],
             ..CLARE
         },
         "helen" => Look {
             hair: Hair::Short,
             hair_rgb: [0.88, 0.80, 0.62],
-            cape_out: [0.34, 0.27, 0.24],
-            cape_in: [0.66, 0.58, 0.54],
+            cape_out: [0.14, 0.10, 0.09],
+            cape_in: [0.50, 0.43, 0.40],
             pauldron: 1.15,
             ..CLARE
         },
         "deneve" => Look {
             hair: Hair::Tail,
             hair_rgb: [0.92, 0.92, 0.94],
-            armor: [0.24, 0.24, 0.27],
-            cape_out: [0.24, 0.24, 0.26],
-            cape_in: [0.56, 0.56, 0.60],
+            armor: [0.18, 0.18, 0.21],
+            cape_out: [0.10, 0.10, 0.11],
+            cape_in: [0.42, 0.42, 0.46],
             blade: 0.66,
             ..CLARE
         },
@@ -98,8 +98,8 @@ pub fn look_for(template_id: &str) -> Look {
             kid: true,
         },
         _ => Look {
-            cape_out: [0.26, 0.26, 0.30],
-            cape_in: [0.58, 0.58, 0.64],
+            cape_out: [0.10, 0.10, 0.13],
+            cape_in: [0.44, 0.44, 0.50],
             hair_rgb: [0.90, 0.88, 0.80],
             ..CLARE
         },
