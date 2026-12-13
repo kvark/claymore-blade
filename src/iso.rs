@@ -87,14 +87,20 @@ fn board_center_bounds(cols: i32, rows: i32, yaw: u8) -> [f32; 4] {
     bounds
 }
 
+/// Board framing headroom over the far row, in hex radii: the 3-radii
+/// fighter envelope plus a thin band (was 4.0; tightened so the battle
+/// camera frames the fighters bigger).
+pub const FIGHTER_HEADROOM: f32 = 3.3;
+
 /// Pixel bounds before camera translation, including fighter/portrait headroom.
 fn board_frame_bounds(cols: i32, rows: i32, size: f32, w: f32, h: f32, zoom: f32, yaw: u8) -> [f32; 4] {
     let bounds = board_center_bounds(cols, rows, yaw);
     let s = size * zoom;
-    // An animated fighter may reach one tile outward and three tiles up.
-    // Also reserve screen-space headroom for portraits, labels, and effects.
+    // An animated fighter may reach one tile outward and three tiles up
+    // (Clare stands about 2.6); FIGHTER_HEADROOM keeps a thin band over
+    // that for the rim light and effects, with a screen-space floor.
     let side = (2.0 * ISO_COS * s).max(w * 0.04);
-    let head = (4.0 * s).max(0.4 * s + h * 0.12);
+    let head = (FIGHTER_HEADROOM * s).max(0.4 * s + h * 0.12);
     [bounds[0] * s - side, bounds[1] * s - head, bounds[2] * s + side, bounds[3] * s + s]
 }
 

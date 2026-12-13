@@ -109,8 +109,12 @@ impl Renderer {
                 mat: nest::material(prop_material(prop), size, combat, 1.0 + p.hash * 3.0),
                 joints: identity_palette(),
             };
-            for locals in [locals, nest::ink_hull_px(locals, PROP_HULL_PX)] {
-                rc.bind(1, &HuntDraw { locals });
+            rc.bind(1, &HuntDraw { locals });
+            rc.draw(first, count, 0, 1);
+            // Canopy sprays fade into the mist: an ink contour would bring
+            // back the dark tuft read (and they are the busiest mesh).
+            if prop != Prop::Canopy {
+                rc.bind(1, &HuntDraw { locals: nest::ink_hull_px(locals, PROP_HULL_PX) });
                 rc.draw(first, count, 0, 1);
             }
         }
