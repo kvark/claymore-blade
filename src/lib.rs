@@ -14,6 +14,7 @@ pub mod fx;
 pub mod game;
 pub mod gpu;
 pub mod hex;
+pub mod terrain;
 pub mod hud;
 pub mod io;
 pub mod iso;

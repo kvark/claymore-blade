@@ -1,0 +1,536 @@
+//! Our own terrain kit: the biome a hunt is fought in and the ruins, trees
+//! and rocks around the board, all built in code (no downloaded models).
+//! Pure data here; `gpu::backdrop` uploads and draws it. No rules touched.
+use crate::hex::Axial;
+
+/// Where a hunt is fought: picks the off-board props, the ground textures,
+/// the painted backdrop layers and the weather.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Biome {
+    /// Dark wood (C1 Clare forest): trunks, canopy, roots and moss.
+    Forest,
+    /// Broken stone (Tactics Ogre ruins): columns, arches, wall stubs, rubble.
+    Ruins,
+    /// Snowy north (Pieta night): snow-dusted pines and walls, falling snow.
+    Snow,
+}
+
+impl Biome {
+    /// `HuntGlobals::screen.w`, read by hunt.wgsl (`BIOME_*`).
+    pub fn code(self) -> f32 {
+        match self {
+            Biome::Forest => 0.0,
+            Biome::Ruins => 1.0,
+            Biome::Snow => 2.0,
+        }
+    }
+}
+
+/// Biome from the encounter id (catalog `ENCOUNTERS`); unknown ids fall back
+/// to the forest the first hunts are set in.
+pub fn biome_for(encounter_id: &str) -> Biome {
+    let region = encounter_id.split('-').next().unwrap_or("");
+    match region {
+        "pieta" => Biome::Snow,
+        "doga" | "gonal" => Biome::Ruins,
+        _ => Biome::Forest,
+    }
+}
+
+/// One kit mesh, in hex-radius units, standing on y = 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Prop {
+    Column,
+    Arch,
+    Wall,
+    Rubble,
+    Trunk,
+    Canopy,
+    Pine,
+    Rock,
+}
+
+pub const PROPS: [Prop; 8] = [
+    Prop::Column,
+    Prop::Arch,
+    Prop::Wall,
+    Prop::Rubble,
+    Prop::Trunk,
+    Prop::Canopy,
+    Prop::Pine,
+    Prop::Rock,
+];
+
+impl Prop {
+    pub fn index(self) -> usize {
+        PROPS.iter().position(|p| *p == self).unwrap()
+    }
+    /// Tall props would hide the board when they stand on the camera side.
+    pub fn tall(self) -> bool {
+        !matches!(self, Prop::Rubble | Prop::Rock)
+    }
+    /// Low stand-in for the camera side of the board.
+    pub fn low(self) -> Prop {
+        match self {
+            Prop::Trunk | Prop::Canopy | Prop::Pine => Prop::Rock,
+            Prop::Column | Prop::Arch | Prop::Wall => Prop::Rubble,
+            p => p,
+        }
+    }
+}
+
+pub type KitVertex = ([f32; 3], [f32; 3]);
+
+/// All kit meshes in one non-indexed triangle list plus each prop's
+/// (first vertex, count), in `PROPS` order.
+pub struct Kit {
+    pub verts: Vec<KitVertex>,
+    pub ranges: [(u32, u32); PROPS.len()],
+}
+
+struct Builder {
+    v: Vec<KitVertex>,
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn norm(a: [f32; 3]) -> [f32; 3] {
+    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().max(1e-6);
+    [a[0] / l, a[1] / l, a[2] / l]
+}
+
+/// Small deterministic hash in 0..1.
+fn h(i: u32) -> f32 {
+    let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x & 0xFFFF) as f32 / 65535.0
+}
+
+impl Builder {
+    /// Flat-shaded triangle, wound so the normal faces away from `inside`.
+    fn tri(&mut self, a: [f32; 3], b: [f32; 3], c: [f32; 3], inside: [f32; 3]) {
+        let mut n = norm(cross(sub(b, a), sub(c, a)));
+        let mid = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0];
+        let out = sub(mid, inside);
+        if n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0 {
+            n = [-n[0], -n[1], -n[2]];
+            self.v.extend_from_slice(&[(a, n), (c, n), (b, n)]);
+        } else {
+            self.v.extend_from_slice(&[(a, n), (b, n), (c, n)]);
+        }
+    }
+
+    fn quad(&mut self, a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3], inside: [f32; 3]) {
+        self.tri(a, b, c, inside);
+        self.tri(a, c, d, inside);
+    }
+
+    /// Rings of `n` points, joined into a closed tube with flat caps.
+    /// Each ring: (centre, radius x, radius z, per-point y jitter seed).
+    fn tube(&mut self, rings: &[([f32; 3], f32, f32)], n: usize, twist: f32, jag: f32, seed: u32) {
+        let pts: Vec<Vec<[f32; 3]>> = rings
+            .iter()
+            .enumerate()
+            .map(|(ri, (c, rx, rz))| {
+                (0..n)
+                    .map(|i| {
+                        let a = (i as f32 + 0.5) / n as f32 * std::f32::consts::TAU + twist * ri as f32;
+                        let top = ri + 1 == rings.len();
+                        let dy = if top { jag * h(seed + i as u32 * 7) } else { 0.0 };
+                        [c[0] + rx * a.cos(), c[1] + dy, c[2] + rz * a.sin()]
+                    })
+                    .collect()
+            })
+            .collect();
+        for r in 0..rings.len() - 1 {
+            let c = rings[r].0;
+            let c2 = rings[r + 1].0;
+            let inside = [(c[0] + c2[0]) * 0.5, (c[1] + c2[1]) * 0.5, (c[2] + c2[2]) * 0.5];
+            for i in 0..n {
+                let j = (i + 1) % n;
+                self.quad(pts[r][i], pts[r][j], pts[r + 1][j], pts[r + 1][i], inside);
+            }
+        }
+        for (ri, ring) in [(0usize, &pts[0]), (rings.len() - 1, &pts[rings.len() - 1])] {
+            let c = rings[ri].0;
+            let cap = [c[0], c[1] + if ri == 0 { 0.0 } else { jag * 0.5 }, c[2]];
+            let inside = [c[0], c[1] + if ri == 0 { 1.0 } else { -1.0 }, c[2]];
+            for i in 0..n {
+                self.tri(cap, ring[i], ring[(i + 1) % n], inside);
+            }
+        }
+    }
+
+    /// Oriented box: centre, half extents, yaw (radians), tilt about x.
+    fn boxy(&mut self, c: [f32; 3], e: [f32; 3], yaw: f32, tilt: f32) {
+        let (s, co) = yaw.sin_cos();
+        let (ts, tc) = tilt.sin_cos();
+        let p = |x: f32, y: f32, z: f32| {
+            let (y, z) = (y * tc - z * ts, y * ts + z * tc);
+            [c[0] + x * co - z * s, c[1] + y, c[2] + x * s + z * co]
+        };
+        let v: Vec<[f32; 3]> = (0..8)
+            .map(|i| {
+                p(
+                    if i & 1 == 0 { -e[0] } else { e[0] },
+                    if i & 2 == 0 { -e[1] } else { e[1] },
+                    if i & 4 == 0 { -e[2] } else { e[2] },
+                )
+            })
+            .collect();
+        for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+            self.quad(v[f[0]], v[f[1]], v[f[2]], v[f[3]], c);
+        }
+    }
+
+    /// Lumpy low-poly blob (boulder, canopy clump).
+    fn blob(&mut self, c: [f32; 3], r: [f32; 3], seed: u32) {
+        let (sl, st) = (7usize, 4usize);
+        let pt = |i: usize, j: usize| {
+            let th = j as f32 / st as f32 * std::f32::consts::PI;
+            let ph = i as f32 / sl as f32 * std::f32::consts::TAU;
+            let k = if j == 0 || j == st { 1.0 } else { 0.8 + 0.4 * h(seed + (i * 13 + j * 31) as u32) };
+            [
+                c[0] + r[0] * k * th.sin() * ph.cos(),
+                c[1] + r[1] * k * th.cos(),
+                c[2] + r[2] * k * th.sin() * ph.sin(),
+            ]
+        };
+        for j in 0..st {
+            for i in 0..sl {
+                let i2 = (i + 1) % sl;
+                if j == 0 {
+                    self.tri(pt(i, 0), pt(i, 1), pt(i2, 1), c);
+                } else if j + 1 == st {
+                    self.tri(pt(i, j), pt(i2, j), pt(i, st), c);
+                } else {
+                    self.quad(pt(i, j), pt(i2, j), pt(i2, j + 1), pt(i, j + 1), c);
+                }
+            }
+        }
+    }
+
+    fn cone(&mut self, base: [f32; 3], r: f32, height: f32, n: usize, seed: u32) {
+        let tip = [base[0], base[1] + height, base[2]];
+        let inside = [base[0], base[1] + height * 0.3, base[2]];
+        let ring: Vec<[f32; 3]> = (0..n)
+            .map(|i| {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU + h(seed) * 2.0;
+                let k = 0.8 + 0.35 * h(seed + 3 + i as u32);
+                // Drooping, ragged hem: tips hang lower than the notches.
+                let dy = if i % 2 == 0 { -0.12 * height } else { 0.04 * height };
+                [base[0] + r * k * a.cos(), base[1] + dy, base[2] + r * k * a.sin()]
+            })
+            .collect();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            self.tri(tip, ring[i], ring[j], inside);
+            self.tri(base, ring[j], ring[i], tip);
+        }
+    }
+}
+
+fn column(b: &mut Builder) {
+    // Square plinth, a fluted shaft that tapers and snaps off, a fallen drum.
+    b.boxy([0.0, 0.12, 0.0], [0.42, 0.12, 0.42], 0.2, 0.0);
+    b.boxy([0.0, 0.3, 0.0], [0.34, 0.06, 0.34], 0.2, 0.0);
+    b.tube(&[([0.0, 0.36, 0.0], 0.27, 0.27), ([0.0, 1.6, 0.0], 0.25, 0.25), ([0.0, 2.6, 0.0], 0.23, 0.23)], 10, 0.0, 0.55, 11);
+    b.tube(&[([0.55, 0.0, 0.35], 0.2, 0.2), ([0.6, 0.0, 0.35], 0.2, 0.2)], 10, 0.0, 0.0, 0);
+    b.boxy([0.58, 0.17, 0.42], [0.36, 0.17, 0.18], 0.9, 0.12);
+}
+
+fn arch(b: &mut Builder) {
+    // Two piers and a round arch of voussoirs, its right shoulder broken away.
+    for x in [-0.75f32, 0.75] {
+        b.boxy([x, 0.1, 0.0], [0.3, 0.1, 0.3], 0.0, 0.0);
+        b.boxy([x, 1.05, 0.0], [0.22, 0.85, 0.24], 0.0, 0.0);
+    }
+    b.boxy([0.75, 2.05, 0.0], [0.26, 0.12, 0.27], 0.0, 0.0);
+    b.boxy([-0.75, 2.05, 0.0], [0.26, 0.12, 0.27], 0.0, 0.0);
+    let n = 9;
+    for i in 0..n {
+        if i >= 6 {
+            continue; // broken span
+        }
+        let a = std::f32::consts::PI * (1.0 - (i as f32 + 0.5) / n as f32);
+        let c = [0.75 * a.cos(), 2.15 + 0.75 * a.sin(), 0.0];
+        b.boxy(c, [0.14, 0.2, 0.22], 0.0, 0.0);
+        // Rotate each voussoir by hand: re-emit as a tilted box about z.
+        let last = b.v.len();
+        let (s, co) = (a - std::f32::consts::FRAC_PI_2).sin_cos();
+        for (p, nrm) in &mut b.v[last - 36..last] {
+            let (x, y) = (p[0] - c[0], p[1] - c[1]);
+            *p = [c[0] + x * co - y * s, c[1] + x * s + y * co, p[2]];
+            let (nx, ny) = (nrm[0], nrm[1]);
+            *nrm = [nx * co - ny * s, nx * s + ny * co, nrm[2]];
+        }
+    }
+    b.boxy([1.1, 0.12, 0.5], [0.2, 0.12, 0.15], 0.6, 0.3);
+    b.boxy([0.9, 0.1, -0.45], [0.16, 0.1, 0.14], 1.2, -0.2);
+}
+
+fn wall(b: &mut Builder) {
+    // Coursed blocks, each course shorter and more ragged than the last.
+    let mut seed = 40u32;
+    for course in 0..5 {
+        let y = 0.16 + course as f32 * 0.3;
+        let width = 1.6 - course as f32 * 0.28;
+        let mut x = -0.8 + (course % 2) as f32 * 0.15;
+        while x < -0.8 + width {
+            seed += 1;
+            let w = 0.22 + 0.12 * h(seed);
+            if h(seed + 99) > 0.12 || course == 0 {
+                b.boxy([x + w * 0.5, y, 0.02 * h(seed + 5)], [w * 0.47, 0.14, 0.2], 0.04 * (h(seed + 7) - 0.5), 0.0);
+            }
+            x += w;
+        }
+    }
+    b.boxy([0.7, 0.1, 0.38], [0.18, 0.1, 0.15], 0.7, 0.25);
+    b.boxy([0.35, 0.08, 0.5], [0.13, 0.08, 0.12], 0.2, -0.3);
+}
+
+fn rubble(b: &mut Builder) {
+    for i in 0..7u32 {
+        let a = h(i * 5) * std::f32::consts::TAU;
+        let r = 0.15 + 0.5 * h(i * 5 + 1);
+        let e = [0.12 + 0.12 * h(i * 5 + 2), 0.08 + 0.08 * h(i * 5 + 3), 0.1 + 0.1 * h(i * 5 + 4)];
+        b.boxy([r * a.cos(), e[1], r * a.sin()], e, a, 0.5 * (h(i + 70) - 0.5));
+    }
+    b.tube(&[([-0.1, 0.18, 0.4], 0.18, 0.18), ([-0.1, 0.4, 0.4], 0.17, 0.17)], 8, 0.0, 0.12, 3);
+}
+
+fn trunk(b: &mut Builder) {
+    // Gnarled tapering trunk, leaning and twisting, on spread roots.
+    b.tube(
+        &[
+            ([0.0, 0.0, 0.0], 0.42, 0.36),
+            ([0.03, 0.35, 0.0], 0.24, 0.22),
+            ([0.08, 1.4, 0.04], 0.19, 0.18),
+            ([0.16, 2.6, 0.1], 0.15, 0.14),
+            ([0.22, 3.6, 0.12], 0.1, 0.1),
+        ],
+        7,
+        0.25,
+        0.0,
+        0,
+    );
+    for i in 0..5u32 {
+        let a = i as f32 / 5.0 * std::f32::consts::TAU + 0.4;
+        let tip = [0.75 * a.cos(), 0.0, 0.75 * a.sin()];
+        let l = [0.2 * (a + 0.5).cos(), 0.28, 0.2 * (a + 0.5).sin()];
+        let r = [0.2 * (a - 0.5).cos(), 0.28, 0.2 * (a - 0.5).sin()];
+        b.tri(tip, l, r, [0.0, -1.0, 0.0]);
+        b.tri(tip, r, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        b.tri(tip, [0.0, 0.0, 0.0], l, [0.0, 1.0, 0.0]);
+    }
+    // Two bare branch stubs reaching out under the canopy.
+    b.tube(&[([0.1, 1.9, 0.05], 0.07, 0.07), ([0.75, 2.5, 0.3], 0.03, 0.03)], 5, 0.0, 0.0, 0);
+    b.tube(&[([0.12, 2.3, 0.08], 0.06, 0.06), ([-0.45, 2.9, -0.3], 0.03, 0.03)], 5, 0.0, 0.0, 0);
+}
+
+fn canopy(b: &mut Builder) {
+    // Heavy clumps hanging off the trunk top: an inked mass, not a lollipop.
+    let clumps = [
+        ([0.2, 3.5, 0.1], [1.0, 0.65, 0.95]),
+        ([0.85, 3.05, 0.35], [0.7, 0.5, 0.65]),
+        ([-0.45, 3.25, -0.35], [0.75, 0.55, 0.7]),
+        ([0.1, 4.05, -0.15], [0.65, 0.5, 0.6]),
+        ([-0.15, 2.95, 0.6], [0.6, 0.45, 0.55]),
+    ];
+    for (i, (c, r)) in clumps.iter().enumerate() {
+        b.blob(*c, *r, 200 + i as u32 * 17);
+    }
+}
+
+fn pine(b: &mut Builder) {
+    b.tube(&[([0.0, 0.0, 0.0], 0.14, 0.14), ([0.0, 3.6, 0.0], 0.05, 0.05)], 6, 0.0, 0.0, 0);
+    for (i, (y, r, ht)) in [(0.55f32, 0.95f32, 1.3f32), (1.35, 0.78, 1.15), (2.1, 0.58, 1.0), (2.8, 0.38, 0.95)].iter().enumerate() {
+        b.cone([0.0, *y, 0.0], *r, *ht, 9, 300 + i as u32 * 11);
+    }
+}
+
+fn rock(b: &mut Builder) {
+    b.blob([0.0, 0.2, 0.0], [0.55, 0.38, 0.45], 500);
+    b.blob([0.42, 0.1, 0.3], [0.3, 0.2, 0.26], 520);
+}
+
+/// Build every kit mesh into one vertex list.
+pub fn kit() -> Kit {
+    let mut b = Builder { v: Vec::new() };
+    let mut ranges = [(0u32, 0u32); PROPS.len()];
+    for p in PROPS {
+        let start = b.v.len();
+        match p {
+            Prop::Column => column(&mut b),
+            Prop::Arch => arch(&mut b),
+            Prop::Wall => wall(&mut b),
+            Prop::Rubble => rubble(&mut b),
+            Prop::Trunk => trunk(&mut b),
+            Prop::Canopy => canopy(&mut b),
+            Prop::Pine => pine(&mut b),
+            Prop::Rock => rock(&mut b),
+        }
+        ranges[p.index()] = (start as u32, (b.v.len() - start) as u32);
+    }
+    Kit { verts: b.v, ranges }
+}
+
+/// One placed prop: cell, kit mesh, hash (0..1) for scale / turn / tint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub hex: Axial,
+    pub prop: Prop,
+    pub hash: f32,
+}
+
+/// Props on hashed lattice cells outside a two-hex apron around the board,
+/// out to `NEST_RING` (same footprint as the old nest rocks). A tree places
+/// its trunk and canopy on the same cell.
+pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
+    let ring = crate::iso::NEST_RING as i32;
+    let mut out = Vec::new();
+    for q in -ring..cols + ring {
+        for r in -ring..rows + ring {
+            if q >= -2 && r >= -2 && q <= cols + 1 && r <= rows + 1 {
+                continue;
+            }
+            let id = ((q + 64) as u32) * 977 + (r + 64) as u32 * 131;
+            let roll = h(id);
+            let pick = h(id + 17);
+            let hash = h(id + 33);
+            let density = match biome {
+                Biome::Forest => 0.34,
+                Biome::Ruins => 0.22,
+                Biome::Snow => 0.28,
+            };
+            if roll > density {
+                continue;
+            }
+            let hex = Axial::new(q, r);
+            let push = |out: &mut Vec<Placed>, prop| out.push(Placed { hex, prop, hash });
+            match biome {
+                Biome::Forest => {
+                    if pick < 0.72 {
+                        push(&mut out, Prop::Trunk);
+                        push(&mut out, Prop::Canopy);
+                    } else if pick < 0.85 {
+                        push(&mut out, Prop::Column);
+                    } else {
+                        push(&mut out, Prop::Rock);
+                    }
+                }
+                Biome::Ruins => push(
+                    &mut out,
+                    match (pick * 6.0) as u32 {
+                        0 | 1 => Prop::Column,
+                        2 => Prop::Arch,
+                        3 => Prop::Wall,
+                        4 => Prop::Rubble,
+                        _ => {
+                            if hash < 0.5 {
+                                Prop::Trunk
+                            } else {
+                                Prop::Rock
+                            }
+                        }
+                    },
+                ),
+                Biome::Snow => push(
+                    &mut out,
+                    if pick < 0.55 {
+                        Prop::Pine
+                    } else if pick < 0.72 {
+                        Prop::Wall
+                    } else if pick < 0.85 {
+                        Prop::Column
+                    } else {
+                        Prop::Rock
+                    },
+                ),
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hex::hex_distance;
+
+    #[test]
+    fn biome_follows_the_encounter_region() {
+        assert_eq!(biome_for("pieta-worm"), Biome::Snow);
+        assert_eq!(biome_for("paburo-nest"), Biome::Forest);
+        assert_eq!(biome_for("doga-yoma"), Biome::Ruins);
+        assert_eq!(biome_for("gonal-ripple"), Biome::Ruins);
+        assert_eq!(biome_for("unknown"), Biome::Forest);
+        for e in crate::catalog::ENCOUNTERS.iter() {
+            let _ = biome_for(e.id);
+        }
+        let hunt = include_str!("../assets/hunt.wgsl");
+        for (name, b) in [("BIOME_RUINS", Biome::Ruins), ("BIOME_SNOW", Biome::Snow)] {
+            assert!(hunt.contains(&format!("const {name}: f32 = {:.1};", b.code())), "{name}");
+        }
+    }
+
+    #[test]
+    fn kit_meshes_are_closed_lists_with_unit_normals_and_sane_size() {
+        let k = kit();
+        assert_eq!(k.verts.len() % 3, 0);
+        let mut next = 0;
+        for p in PROPS {
+            let (s, n) = k.ranges[p.index()];
+            assert_eq!(s, next, "{p:?} contiguous");
+            assert!(n >= 36 && n % 3 == 0, "{p:?} {n}");
+            next = s + n;
+            let vs = &k.verts[s as usize..(s + n) as usize];
+            let top = vs.iter().map(|v| v.0[1]).fold(f32::MIN, f32::max);
+            let bottom = vs.iter().map(|v| v.0[1]).fold(f32::MAX, f32::min);
+            let reach = vs.iter().map(|v| v.0[0].hypot(v.0[2])).fold(0.0, f32::max);
+            assert!(bottom > -0.2 && top < 4.8, "{p:?} y {bottom}..{top}");
+            assert!(reach < 1.8, "{p:?} reach {reach}");
+            if !p.tall() {
+                assert!(top < 0.8, "{p:?} low {top}");
+            }
+            for (_, nrm) in vs {
+                let l = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+                assert!((l - 1.0).abs() < 1e-3);
+            }
+        }
+        assert_eq!(next as usize, k.verts.len());
+        // A few thousand triangles at most: cheap on Lavapipe and WebGL2.
+        assert!(k.verts.len() < 12_000, "{}", k.verts.len());
+    }
+
+    #[test]
+    fn props_ring_the_board_and_differ_by_biome() {
+        for e in crate::catalog::ENCOUNTERS.iter() {
+            for biome in [Biome::Forest, Biome::Ruins, Biome::Snow] {
+                let props = layout(e.cols, e.rows, biome);
+                assert!(props.len() >= 12 && props.len() <= 160, "{} {biome:?} {}", e.id, props.len());
+                for p in &props {
+                    let near = (0..e.cols)
+                        .flat_map(|q| (0..e.rows).map(move |r| Axial::new(q, r)))
+                        .map(|c| hex_distance(c, p.hex))
+                        .min()
+                        .unwrap();
+                    assert!(near >= 2, "{}: prop {:?} only {near} from the board", e.id, p.hex);
+                }
+            }
+        }
+        let has = |b, p| layout(11, 9, b).iter().any(|x| x.prop == p);
+        assert!(has(Biome::Forest, Prop::Canopy) && !has(Biome::Forest, Prop::Pine));
+        assert!(has(Biome::Ruins, Prop::Arch) && has(Biome::Ruins, Prop::Column));
+        assert!(has(Biome::Snow, Prop::Pine) && !has(Biome::Snow, Prop::Canopy));
+        for p in PROPS {
+            assert!(!p.low().tall());
+        }
+    }
+}

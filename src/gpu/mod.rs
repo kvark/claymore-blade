@@ -212,6 +212,9 @@ pub struct Renderer {
     depth_view: gpu::TextureView,
     screen: gpu::Extent,
     format: gpu::TextureFormat,
+    /// Terrain kit props (crate::terrain): one buffer, per-prop ranges.
+    kit: gpu::Buffer,
+    kit_ranges: [(u32, u32); crate::terrain::PROPS.len()],
 }
 
 mod util;
@@ -228,3 +231,4 @@ pub(crate) use combat_ui::unit_card;
 pub(crate) use combat_ui::queue_ids;
 mod panels;
 mod blit;
+mod backdrop;
