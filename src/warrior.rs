@@ -113,17 +113,6 @@ pub struct WarriorMesh {
     pub drawn: (u32, u32),
 }
 
-impl WarriorMesh {
-    /// Range to draw: blade in hand while acting or mid-clip, else on the back.
-    pub fn range(&self, drawn: bool) -> (u32, u32) {
-        if drawn {
-            self.drawn
-        } else {
-            self.sheathed
-        }
-    }
-}
-
 /// Blade in hand while she acts or plays a fight clip (not idle/hurt).
 pub fn blade_drawn(acting: bool, clip: FightClip) -> bool {
     acting || !matches!(clip, FightClip::Idle | FightClip::Ready | FightClip::Hurt)

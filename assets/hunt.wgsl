@@ -159,9 +159,11 @@ fn vs_main(v: Vertex) -> VSOut {
     let vc = vec4<f32>(f32(v.color & 0xFFu), f32((v.color >> 8u) & 0xFFu), f32((v.color >> 16u) & 0xFFu), f32(v.color >> 24u)) / 255.0;
     let albedo = locals.color.xyz * vc.xyz;
     var lit = albedo * (0.16 + 0.62 * sun);
-    // Warriors (mat.z = 1) take only WARRIOR_LAMP of the actor / hover lamps,
-    // so the dark cape and gunmetal stay dark under the actor lamp.
-    let lamp_k = mix(1.0, WARRIOR_LAMP, clamp(locals.mat.z, 0.0, 1.0));
+    // Warrior bodies only: fighter kind (mat.x = 0) with the warrior flag
+    // (mat.z = 1). Terrain, nest rocks and the ground store a board radius in
+    // mat.z, so the kind must be checked too or their lamp pools dim.
+    let warrior = abs(locals.mat.x) < 0.5 && locals.mat.z > 0.5;
+    let lamp_k = select(1.0, WARRIOR_LAMP, warrior);
     lit += lamp(p, n, globals.lamp0, globals.lamp0c) * lamp_k;
     lit += lamp(p, n, globals.lamp1, globals.lamp1c) * lamp_k;
     lit += albedo * locals.pose.w;

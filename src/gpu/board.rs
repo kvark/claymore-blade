@@ -486,10 +486,11 @@ pub(super) fn warrior_for<'a>(r: &'a Renderer, template_id: &str, side: Side) ->
     if side != Side::Player {
         return None;
     }
-    r.warriors
-        .iter()
-        .find(|w| w.id == template_id)
-        .or_else(|| r.warriors.iter().find(|w| w.id == "claymore"))
+    if !matches!(template_id, "clare" | "miria" | "helen" | "deneve" | "raki") {
+        // Any other player-side unit keeps its archive mesh.
+        return None;
+    }
+    r.warriors.iter().find(|w| w.id == template_id)
 }
 
 /// Base albedo per terrain. Tuned so Lavapipe (software Vulkan) can tell types apart
