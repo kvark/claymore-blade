@@ -471,7 +471,10 @@ pub(super) fn unit_has_archive_mesh(r: &Renderer, template_id: &str, side: Side)
 
 /// Warrior mesh height per hex radius times \`figure_size\`: the procedural
 /// body is one unit tall like the height-normalized vika it replaces.
-pub(super) const WARRIOR_SCALE: f32 = VIKA_SCALE;
+/// At the vika's 1.35 Clare read small at board scale; 1.6 makes her a
+/// tall lead (~2.6 hex radii) that still fits the 3-radius fighter
+/// headroom the zoom cap reserves.
+pub(super) const WARRIOR_SCALE: f32 = 1.6;
 /// Warrior XZ relative to height (already slim; no extra squeeze).
 pub(super) const WARRIOR_WIDTH: f32 = 1.0;
 /// Per-draw tint: the per-vertex albedo carries the palette.
@@ -654,6 +657,24 @@ mod clare_read_tests {
         assert!(clare_h <= 2.2, "Clare {clare_h}");
         assert!(clare.width < 1.0, "stays slim as she grows");
         assert_eq!(figure_size("yoma"), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod warrior_scale_tests {
+    use super::*;
+
+    #[test]
+    fn clare_reads_tall_inside_the_fighter_headroom() {
+        let clare = figure_size("clare") * WARRIOR_SCALE;
+        assert!(clare >= 2.4, "Clare {clare}");
+        // board_zoom_max frames fighters up to 3 hex radii tall.
+        assert!(clare <= 2.75, "Clare {clare}");
+        let miria = figure_size("miria") * WARRIOR_SCALE;
+        let raki = figure_size("raki") * WARRIOR_SCALE;
+        assert!(clare > miria * 1.15 && raki < clare * 0.75);
+        // A Long Yoma still looms over a Claymore warrior.
+        assert!(VALEFOR_SCALE * LONG_YOMA_TIER >= miria);
     }
 }
 

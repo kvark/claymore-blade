@@ -2,7 +2,7 @@
 //! crate::terrain). Same hunt pipeline and WebGL2 path as the board.
 use super::*;
 use crate::skel::identity_palette;
-use crate::terrain::{biome_for, Biome, Prop};
+use crate::terrain::{biome_for, headroom_fit, prop_top, Biome, Prop};
 
 // Material kinds past MAT_INK, mirrored in hunt.wgsl.
 pub(super) const MAT_BARK: f32 = 8.0;
@@ -59,16 +59,46 @@ impl Renderer {
                 extent = extent.max((x - cx) + (z - cz));
             }
         }
+        // Iso depth of the board's far row: props behind it must stay under
+        // the fighter headroom so they never climb into the unit queue.
+        let mut top_iso = f32::MAX;
+        for q in 0..combat.cols {
+            for r in 0..combat.rows {
+                let (x, z) = axial_to_world_yaw(crate::hex::Axial::new(q, r), size, yaw);
+                top_iso = top_iso.min((x + z) * 0.5);
+            }
+        }
         rc.bind_vertex(0, self.kit.into());
         for p in crate::terrain::layout(combat.cols, combat.rows, biome) {
             let (x, z) = axial_to_world_yaw(p.hex, size, yaw);
             let front = (x - cx) + (z - cz) > extent * 0.15;
-            let prop = if front && p.prop.tall() { p.prop.low() } else { p.prop };
+            let mut prop = if front && p.prop.tall() { p.prop.low() } else { p.prop };
             if front && p.prop == Prop::Canopy {
                 continue; // its trunk became a rock
             }
+            let mut scale = size * (0.85 + 0.35 * p.hash);
+            // A tree's canopy follows its trunk's fit so the pair stays one tree.
+            let tree = matches!(prop, Prop::Trunk | Prop::Canopy);
+            let top = if tree { prop_top(Prop::Trunk).max(prop_top(Prop::Canopy)) } else { prop_top(prop) };
+            let base_iso = (x + z) * 0.5;
+            // Well behind the far row even stubs float over the horizon line
+            // right under the unit queue: leave that band to the backdrop.
+            if base_iso < top_iso - size * 1.5 {
+                continue;
+            }
+            match headroom_fit(base_iso, top_iso, top * scale, size) {
+                Some(k) if k >= 0.55 => scale *= k,
+                // Too squat to read as a tree / ruin: a low stub, if that fits.
+                Some(_) if prop.tall() && prop != Prop::Canopy => {
+                    prop = prop.low();
+                    match headroom_fit(base_iso, top_iso, prop_top(prop) * scale, size) {
+                        Some(k) => scale *= k,
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            }
             let (first, count) = self.kit_ranges[prop.index()];
-            let scale = size * (0.85 + 0.35 * p.hash);
             let a = p.hash * std::f32::consts::TAU + yaw as f32 * std::f32::consts::FRAC_PI_2;
             let [r, g, b] = prop_tint(prop, biome, p.hash);
             let locals = HuntLocal {
