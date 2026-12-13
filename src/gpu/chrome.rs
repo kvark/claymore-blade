@@ -293,36 +293,37 @@ impl Renderer {
             self.blit_uv(rc, blot, self.sampler, pos, uv, tint);
         };
         // Ink-black backing, then a doubled blood blot that grows per frame.
-        let size = 0.62 + 0.1 * f;
-        splat(rc, s.x, s.y, size * 1.2, true, [0.0, 0.0, 0.0, 0.55 * fade]);
+        // Toned so the struck body still reads through it.
+        let size = 0.40 + 0.06 * f;
+        splat(rc, s.x, s.y, size * 1.2, true, [0.0, 0.0, 0.0, 0.35 * fade]);
         for (k, flip) in [(1.0, false), (0.8, true)] {
-            splat(rc, s.x, s.y, size * k, flip, red(1.0));
+            splat(rc, s.x, s.y, size * k, flip, red(0.7));
         }
         // Spray thrown further out each frame (golden-angle spread, fixed per hit).
-        for i in 0..14 {
+        for i in 0..9 {
             let a = i as f32 * 2.39996 + s.x * 17.0;
             let r = (0.10 + 0.04 * (i % 4) as f32) * (1.0 + 0.5 * f);
-            let d = 0.05 + 0.03 * ((i * 7) % 3) as f32;
-            splat(rc, s.x + a.cos() * r * aspect, s.y + a.sin() * r * 0.75, d, i % 2 == 0, red(0.95));
+            let d = 0.035 + 0.02 * ((i * 7) % 3) as f32;
+            splat(rc, s.x + a.cos() * r * aspect, s.y + a.sin() * r * 0.75, d, i % 2 == 0, red(0.8));
         }
         // Tapered cut streaks: a thick short core over a long hairline.
         for i in 0..4 {
-            let len = 0.34 + 0.08 * i as f32 + 0.06 * f;
+            let len = 0.18 + 0.05 * i as f32 + 0.04 * f;
             let dy = (i as f32 - 1.5) * 0.03 + 0.01 * (i % 2) as f32;
             let x0 = s.x - len * (0.5 + 0.12 * (i % 2) as f32);
             for (k, px) in [(1.0, 1.0), (0.6, 2.0), (0.3, 4.0)] {
                 let t = px / h.max(1.0);
                 let x = x0 + len * (1.0 - k) * 0.5;
-                self.rect(rc, [x, s.y + dy - t * 0.5, len * k, t], red(0.9));
+                self.rect(rc, [x, s.y + dy - t * 0.5, len * k, t], red(0.45));
             }
         }
         // Diagonal sword cuts across the blot: blood slash, ink-black core.
         let px = 1.0 / h.max(1.0);
         for (i, (angle, off, len, thick)) in SPLASH_CUTS.into_iter().enumerate() {
             let c = [s.x + off * aspect, s.y - off * 0.4];
-            let len = len * (1.0 + 0.12 * f);
+            let len = len * 0.65 * (1.0 + 0.12 * f);
             for r in diagonal_cut(c, len, angle, aspect, thick * px, px) {
-                self.rect(rc, r, red(0.95));
+                self.rect(rc, r, red(0.7));
             }
             if i == 0 {
                 for r in diagonal_cut(c, len * 0.8, angle, aspect, thick * 0.45 * px, px) {
