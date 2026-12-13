@@ -188,6 +188,10 @@ impl Renderer {
                 Err(e) => log::warn!("asset {rel}: {e}"),
             }
         }
+        // Procedural C2 cut-in art (crate::inkart), baked once.
+        for (key, w, h, px) in crate::inkart::bake_all() {
+            images.insert(key.into(), upload_rgba(context, key, w, h, &px));
+        }
 
         Self {
             hunt,
