@@ -291,6 +291,10 @@ impl Game {
 
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.08);
+        if self.mode != Mode::Combat {
+            // Combat ended mid-windup (win, flee, scene): drop the late contact.
+            self.fx.drop_strikes();
+        }
         self.fx.tick(dt);
         if self.mode != self.shown_mode {
             self.shown_mode = self.mode;
@@ -335,6 +339,7 @@ impl Game {
                     }
                 }
                 self.fast_forward_enemy(dt);
+                self.fx.note_telegraph(self.enemy_tell.as_ref().map(|t| t.unit_id.as_str()));
                 self.tick_enemy_tell();
             }
             _ => {}
@@ -489,7 +494,50 @@ impl Game {
 
     /// Camera actually drawn this frame: the player's pan/zoom plus any claw
     /// cut-in push-in toward the clawing yoma. Returns (pan px, zoom).
+    /// Camera drawn this frame: the cut-in push (if any), then the contact
+    /// push-in toward the hit (kept subtle while a cut-in owns the camera).
     pub fn view_camera(&self) -> ([f32; 2], f32) {
+        let (pan, zoom) = self.cutin_camera();
+        let (Some(combat), Some((px, py, amt))) = (self.combat.as_ref(), self.fx.punch_now()) else {
+            return (pan, zoom);
+        };
+        let under_cut = self.cutin.as_ref().is_some_and(|c| c.strength(self.fx.time) > 0.0);
+        let amt = amt * if under_cut { crate::fx::PUNCH_UNDER_CUTIN } else { 1.0 };
+        let [w, h] = [self.ui.screen[0].max(1.0), self.ui.screen[1].max(1.0)];
+        let at = |hex: Axial, z: f32| {
+            let p = crate::iso::hex_to_screen(hex, w, h, combat.cols, combat.rows, pan, z, 8.0, self.ui.yaw);
+            [p[0] * w, p[1] * h]
+        };
+        // Zoom about the unit nearest the hit point.
+        let Some(focus) = combat
+            .units
+            .iter()
+            .filter(|u| !u.dead)
+            .map(core_hex)
+            .min_by(|a, b| {
+                let d = |hx: Axial| {
+                    let p = at(hx, zoom);
+                    (p[0] / w - px).powi(2) + (p[1] / h - py).powi(2)
+                };
+                d(*a).total_cmp(&d(*b))
+            })
+        else {
+            return (pan, zoom);
+        };
+        let z1 = zoom * (1.0 + amt);
+        let (x0, x1) = (at(focus, zoom), at(focus, z1));
+        let center = crate::iso::board_viewport_center(w, h);
+        let drift = crate::fx::PUNCH_DRIFT * amt / crate::fx::PUNCH_KILL;
+        (
+            [
+                pan[0] + (x0[0] - x1[0]) + (center[0] - x0[0]) * drift,
+                pan[1] + (x0[1] - x1[1]) + (center[1] - x0[1]) * drift,
+            ],
+            z1,
+        )
+    }
+
+    fn cutin_camera(&self) -> ([f32; 2], f32) {
         let (pan, zoom) = (self.ui.pan, self.ui.zoom);
         let (Some(combat), Some(cut)) = (self.combat.as_ref(), self.cutin.as_ref()) else {
             return (pan, zoom);
@@ -839,5 +887,52 @@ mod tests {
             }),
             "raw digit floaters are HP soup"
         );
+    }
+
+    fn mid_windup_cut() -> Game {
+        let mut g = Game::new();
+        g.world = world::new_world();
+        let enc = catalog::encounter("doga-yoma").expect("doga-yoma");
+        g.begin_battle(enc);
+        g.fx.play_clip("clare", crate::fx::FightClip::Slash);
+        g.fx.emit_hit(0.5, 0.5, 9, "hit");
+        g.fx.emit_outcome(0.5, 0.5, "solid", 9);
+        assert_eq!(g.fx.pending_strikes(), 2);
+        g
+    }
+
+    fn assert_nothing_fires_late(mut g: Game) {
+        for _ in 0..6 {
+            g.tick(0.05);
+        }
+        assert_eq!(g.fx.pending_strikes(), 0);
+        assert!(g.fx.splash.is_none() && g.fx.punch.is_none());
+        assert!(!g.fx.floaters.iter().any(|f| f.text.starts_with("SOLID")));
+    }
+
+    #[test]
+    fn win_mid_windup_drops_the_contact() {
+        let mut g = mid_windup_cut();
+        g.finish_combat(true);
+        assert_ne!(g.mode, Mode::Combat);
+        assert_nothing_fires_late(g);
+    }
+
+    #[test]
+    fn flee_mid_windup_drops_the_contact() {
+        let mut g = mid_windup_cut();
+        g.key(winit::keyboard::KeyCode::Escape, true);
+        g.key(winit::keyboard::KeyCode::Escape, false);
+        g.key(winit::keyboard::KeyCode::Escape, true);
+        assert_eq!(g.mode, Mode::World);
+        assert_nothing_fires_late(g);
+    }
+
+    #[test]
+    fn scene_mid_windup_drops_the_contact() {
+        let mut g = mid_windup_cut();
+        g.scene = Some(crate::dialog::SceneState::new(crate::dialog::SceneId::RecruitPaburo));
+        g.mode = Mode::Scene;
+        assert_nothing_fires_late(g);
     }
 }
