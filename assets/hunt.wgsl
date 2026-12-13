@@ -418,7 +418,9 @@ fn surface(v: VSOut) -> vec4<f32> {
         m = vec3<f32>(0.62, 0.55, 0.50) * (0.7 + 0.5 * n);
     }
     var ink: f32;
-    if (v.mat.y < -0.5 || prop) {
+    if (prop) {
+        ink = 0.0; // kit props: their ink hull draws the contour
+    } else if (v.mat.y < -0.5) {
         ink = 0.0; // under-tile plinth: plain shadow in the gaps, no hatching
     } else if (v.normal.y > 0.5) {
         ink = ink_line(hex_d, fw_hex);
