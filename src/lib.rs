@@ -17,6 +17,7 @@ pub mod hex;
 pub mod terrain;
 pub mod hud;
 pub mod io;
+pub mod inkart;
 pub mod iso;
 pub mod prism;
 pub mod rng;
