@@ -145,6 +145,26 @@ impl Renderer {
                 self.draw_world_hud(&mut pass, game, w, h);
             }
         }
+        // Screen change: an ink wipe brushes off the new screen.
+        let cover = if game.mode != game.shown_mode { 1.0 } else { game.fx.wipe_cover() };
+        if cover > 0.0 {
+            if let mut pass = encoder.render(
+                "ink-wipe",
+                gpu::RenderTargetSet {
+                    colors: &[gpu::RenderTarget {
+                        view: target,
+                        init_op: gpu::InitOp::Load,
+                        finish_op: gpu::FinishOp::Store,
+                    }],
+                    depth_stencil: None,
+                },
+            ) {
+                let mut rc = pass.with(&self.flat);
+                for (r, tint) in ink_wipe_rects(cover) {
+                    self.rect(&mut rc, r, tint);
+                }
+            }
+        }
     }
 
     pub fn destroy(&mut self, context: &gpu::Context) {
@@ -188,5 +208,52 @@ impl Renderer {
             .get(rel)
             .map(|t| t.view)
             .unwrap_or(self.white.view)
+    }
+}
+
+/// Brush bands in the ink wipe.
+pub(super) const WIPE_BANDS: usize = 12;
+
+/// Ink-wipe rects for a cover in 0..1 (1 = fully inked): ragged horizontal
+/// brush bands whose left edges sweep off to the right, each with a thinner
+/// dry-brush lip ahead of it. Returns normalized x, y, w, h plus a tint.
+pub(super) fn ink_wipe_rects(cover: f32) -> Vec<([f32; 4], [f32; 4])> {
+    let ink = super::chrome::INK;
+    let reveal = 1.0 - cover.clamp(0.0, 1.0);
+    let mut out = Vec::with_capacity(WIPE_BANDS * 2);
+    let band_h = 1.0 / WIPE_BANDS as f32;
+    for i in 0..WIPE_BANDS {
+        // Fixed per-band stagger (0..0.24) so the edge reads hand-brushed.
+        let jag = ((i as f32 * 12.9898).sin() * 43_758.547).fract().abs() * 0.24;
+        let left = (reveal * 1.3 - jag).clamp(0.0, 1.0);
+        if left >= 1.0 {
+            continue;
+        }
+        let y = i as f32 * band_h;
+        out.push(([left, y, 1.0 - left, band_h + 0.002], [ink[0], ink[1], ink[2], 1.0]));
+        let lip = 0.025;
+        if left > 0.0 {
+            let x = (left - lip).max(0.0);
+            out.push((
+                [x, y + band_h * 0.2, left - x, band_h * 0.6],
+                [ink[0], ink[1], ink[2], 0.7],
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod wipe_tests {
+    use super::*;
+
+    #[test]
+    fn ink_wipe_covers_then_clears() {
+        let full = ink_wipe_rects(1.0);
+        assert_eq!(full.len(), WIPE_BANDS);
+        assert!(full.iter().all(|(r, t)| r[0] == 0.0 && r[2] == 1.0 && t[3] == 1.0));
+        assert!(ink_wipe_rects(0.0).is_empty());
+        let mid = ink_wipe_rects(0.5);
+        assert!(!mid.is_empty() && mid.iter().any(|(r, _)| r[0] > 0.0));
     }
 }

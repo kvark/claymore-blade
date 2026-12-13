@@ -107,6 +107,44 @@ fn pulse(u: f32, peak: f32) -> f32 {
     }
 }
 
+/// Slash clip phase where the blade lands: the windup fills the first
+/// STRIKE_WINDUP seconds of the clip.
+pub const SLASH_CONTACT_U: f32 = crate::fx::STRIKE_WINDUP / 0.42;
+
+/// Draw-back weight: eases up over the first 70% of the windup, holds, and
+/// whips away in the first 10% of the strike.
+pub fn slash_windup(u: f32) -> f32 {
+    let c = SLASH_CONTACT_U;
+    if u < c {
+        crate::fx::ease_out(u / (c * 0.7))
+    } else {
+        1.0 - crate::fx::ease_out((u - c) / 0.10)
+    }
+}
+
+/// Strike from contact: snaps to full extension at 18% of the follow-through,
+/// then eases back to guard.
+pub fn strike_snap(su: f32) -> f32 {
+    if su < 0.18 {
+        crate::fx::ease_out(su / 0.18)
+    } else {
+        1.0 - crate::fx::ease_in_out((su - 0.18) / 0.82)
+    }
+}
+
+/// Knockback flinch: hard snap back by 12% of the clip, an eased return and a
+/// small decaying shudder (about 12% of the peak).
+pub fn hurt_recoil(u: f32) -> f32 {
+    if u < 0.12 {
+        crate::fx::ease_out(u / 0.12)
+    } else {
+        let v = (u - 0.12) / 0.88;
+        let back = 1.0 - crate::fx::ease_in_out(v);
+        let shudder = (v * std::f32::consts::TAU * 2.5).sin() * (1.0 - v) * 0.12;
+        (back + shudder).max(0.0)
+    }
+}
+
 fn apply_clip(
     bones: &mut [Bone; 7],
     clip: FightClip,
@@ -121,9 +159,29 @@ fn apply_clip(
     match clip {
         FightClip::Idle | FightClip::Ready => {}
         FightClip::Slash => {
+            // Windup: blade (claw) drawn back over the shoulder, torso coiled,
+            // until contact at SLASH_CONTACT_U; then it snaps out of it.
+            let w = slash_windup(u);
+            bones[3].x -= fwd_x * w * s * 0.09;
+            bones[3].z -= fwd_z * w * s * 0.09;
+            bones[3].y += w * s * 0.11;
+            bones[3].yaw -= w * 0.85;
+            bones[3].lean += w * 0.75;
+            bones[3].glow = (bones[3].glow + w * 0.25).min(1.2);
+            bones[1].yaw -= w * 0.30;
+            bones[1].lean -= w * 0.08;
+            bones[1].x -= fwd_x * w * s * 0.025;
+            bones[1].z -= fwd_z * w * s * 0.025;
+            bones[2].x -= fwd_x * w * s * 0.02;
+            bones[2].z -= fwd_z * w * s * 0.02;
+            bones[4].x += fwd_x * w * s * 0.03;
+            bones[4].z += fwd_z * w * s * 0.03;
+            bones[0].y -= w * s * 0.012;
+            // Strike phase re-times the old swing to start at contact.
+            let su = ((u - SLASH_CONTACT_U) / (1.0 - SLASH_CONTACT_U)).max(0.0);
             if enemy {
                 // Yoma anatomy: stretchier limbs, heavier plant/recoil.
-                let k = pulse(u, 0.42);
+                let k = if u < SLASH_CONTACT_U { 0.0 } else { pulse(su, 0.30) };
                 let stretch = k * s * 0.40;
                 bones[1].yaw += k * 0.48;
                 bones[1].lean += k * 0.24;
@@ -141,7 +199,7 @@ fn apply_clip(
                 bones[0].z -= fwd_z * k * s * 0.07;
             } else {
                 // Quicksword snap: early peak, short reach, sharp arm/torso whip.
-                let k = pulse(u, 0.20);
+                let k = if u < SLASH_CONTACT_U { 0.0 } else { strike_snap(su) };
                 let reach = k * s * 0.15;
                 bones[1].yaw += k * 0.62;
                 bones[1].lean += k * 0.05;
@@ -181,12 +239,21 @@ fn apply_clip(
         }
 
         FightClip::Lunge => {
-            let k = pulse(u, 0.45);
-            let reach = k * s * (0.20 + if enemy { 0.08 } else { 0.0 });
+            // The board glides the body between hexes; this is the lean into
+            // the move: upper body ahead of the hips, a dip, then settle.
+            let k = (u * std::f32::consts::PI).sin().max(0.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            let reach = k * s * (0.05 + if enemy { 0.03 } else { 0.0 });
             for b in bones.iter_mut() {
                 b.x += fwd_x * reach;
                 b.z += fwd_z * reach;
             }
+            for (i, ahead) in [(1usize, 0.05f32), (2, 0.08), (3, 0.05), (4, 0.05)] {
+                bones[i].x += fwd_x * k * s * ahead;
+                bones[i].z += fwd_z * k * s * ahead;
+            }
+            bones[1].lean += k * 0.22;
+            bones[2].lean += k * 0.12;
             bones[0].y -= k * s * 0.03;
             bones[5].y -= k * s * 0.02;
             if enemy {
@@ -245,9 +312,9 @@ fn apply_clip(
         }
         FightClip::Hurt => {
             // Real flinch: crumple, twist, head tuck, arm flail — not a tint.
-            let k = pulse(u, 0.20);
+            let k = hurt_recoil(u);
             let impact = if enemy { 1.45 } else { 1.0 };
-            let back = k * s * 0.24 * impact;
+            let back = k * s * 0.28 * impact;
             for b in bones.iter_mut() {
                 b.x -= fwd_x * back;
                 b.z -= fwd_z * back;

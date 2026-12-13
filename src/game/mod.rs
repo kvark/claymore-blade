@@ -174,6 +174,8 @@ pub struct Game {
     pub enemy_phase_beats: u32,
     /// Claw-windup cut-in (speed lines + camera push-in), presentation only.
     pub cutin: Option<CutIn>,
+    /// Screen the ink wipe last revealed; a different mode starts a new wipe.
+    pub shown_mode: Mode,
 }
 
 
@@ -210,6 +212,7 @@ impl Game {
             enemy_beat_at: None,
             enemy_phase_beats: 0,
             cutin: None,
+            shown_mode: Mode::Title,
         }
     }
 
@@ -289,6 +292,17 @@ impl Game {
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.08);
         self.fx.tick(dt);
+        if self.mode != self.shown_mode {
+            self.shown_mode = self.mode;
+            self.fx.start_wipe();
+        }
+        // Eased hex-to-hex glides follow the rules' unit moves (presentation).
+        match (self.mode, self.combat.as_ref()) {
+            (Mode::Combat, Some(c)) => self
+                .fx
+                .track_units(c.units.iter().filter(|u| !u.dead).map(|u| (u.id.as_str(), core_hex(u)))),
+            _ => self.fx.forget_units(),
+        }
         if self.esc_arm > 0.0 {
             self.esc_arm = (self.esc_arm - dt).max(0.0);
         }
@@ -802,6 +816,10 @@ mod tests {
             id: "cut".into(),
             hex: prey_hex,
         });
+        // The outcome lands at contact, after the blade's windup.
+        for _ in 0..6 {
+            g.fx.tick(1.0 / 30.0);
+        }
         let floater = g.fx.floaters.iter().find(|f| {
             f.plate
                 && (f.text.starts_with("MISS")
