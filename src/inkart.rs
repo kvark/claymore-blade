@@ -552,6 +552,15 @@ pub const FLASH_ART: &str = "inkart/flash";
 pub const CLAW_ART: &str = "inkart/claw";
 pub const CRIT_ART: &str = "inkart/crit";
 pub const SLASH_ART: &str = "inkart/slash";
+/// Plain white panel shape for the contact flash frame.
+pub const PANEL_FLASH: &str = "inkart/panel-flash";
+
+/// The cut-in panel silhouette in white (tinted per hit at draw time).
+pub fn panel_flash(px_w: u32) -> Canvas {
+    let mut cv = Canvas::new(px_w, (px_w as f32 * PANEL_H / PANEL_W) as u32, PANEL_W);
+    cv.fill(&panel(PANEL_W, PANEL_H, SLANT), [1.0, 1.0, 1.0, 1.0]);
+    cv
+}
 
 /// Every cut-in texture: (key, width, height, RGBA8).
 pub fn bake_all() -> Vec<(&'static str, u32, u32, Vec<u8>)> {
@@ -560,6 +569,7 @@ pub fn bake_all() -> Vec<(&'static str, u32, u32, Vec<u8>)> {
         (CLAW_ART, yoma_claw(960)),
         (CRIT_ART, crit_slash(480)),
         (SLASH_ART, slash_streak(800)),
+        (PANEL_FLASH, panel_flash(250)),
     ]
     .into_iter()
     .map(|(key, cv)| {
