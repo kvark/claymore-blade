@@ -190,4 +190,19 @@ mod tests {
         assert_eq!(resume_mode(Mode::Town, false, false), Mode::Town);
         assert_eq!(resume_mode(Mode::World, true, false), Mode::Combat);
     }
+
+    // A real Pieta battle (`pieta-worm`, the Snow biome), written by this
+    // build's own `begin_battle` + `persist` for a party of Clare, Miria
+    // and Helen, so art slices can shoot the north without touching the
+    // Paburo save.
+    const SHOT_PIETA: &str = include_str!("testdata/shot-pieta-worm.json");
+
+    #[test]
+    fn pieta_shot_save_continues_into_the_snow_battle() {
+        let game = continue_from(SHOT_PIETA);
+        assert_eq!(game.mode, Mode::Combat);
+        let c = game.combat.as_ref().unwrap();
+        assert_eq!(c.id, "pieta-worm");
+        assert_eq!(crate::terrain::biome_for(&c.id), crate::terrain::Biome::Snow);
+    }
 }

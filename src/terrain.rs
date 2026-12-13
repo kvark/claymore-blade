@@ -275,24 +275,53 @@ fn arch(b: &mut Builder) {
     b.boxy([0.9, 0.1, -0.45], [0.16, 0.1, 0.14], 1.2, -0.2);
 }
 
+/// Rotate the last `n` vertices about the z axis through `c`.
+fn rot_z_last(b: &mut Builder, n: usize, c: [f32; 3], angle: f32) {
+    let last = b.v.len();
+    let (s, co) = angle.sin_cos();
+    for (p, nrm) in &mut b.v[last - n..last] {
+        let (x, y) = (p[0] - c[0], p[1] - c[1]);
+        *p = [c[0] + x * co - y * s, c[1] + x * s + y * co, p[2]];
+        let (nx, ny) = (nrm[0], nrm[1]);
+        *nrm = [nx * co - ny * s, nx * s + ny * co, nrm[2]];
+    }
+}
+
 fn wall(b: &mut Builder) {
-    // Coursed blocks, each course shorter and more ragged than the last.
+    // A keep wall stub: coursed blocks with an arched window punched
+    // through, crenels on the intact left end, the right end broken down.
     let mut seed = 40u32;
-    for course in 0..5 {
+    let window = |x: f32, course: i32| (1..=3).contains(&course) && x > -0.3 && x < 0.18;
+    for course in 0..6i32 {
         let y = 0.16 + course as f32 * 0.3;
-        let width = 1.6 - course as f32 * 0.28;
+        let width = if course < 4 { 1.6 } else { 1.6 - (course - 3) as f32 * 0.45 };
         let mut x = -0.8 + (course % 2) as f32 * 0.15;
         while x < -0.8 + width {
             seed += 1;
             let w = 0.22 + 0.12 * h(seed);
-            if h(seed + 99) > 0.12 || course == 0 {
-                b.boxy([x + w * 0.5, y, 0.02 * h(seed + 5)], [w * 0.47, 0.14, 0.2], 0.04 * (h(seed + 7) - 0.5), 0.0);
+            let cx = x + w * 0.5;
+            let broken = h(seed + 99) < 0.1 && course > 0;
+            if !broken && !window(cx, course) {
+                b.boxy([cx, y, 0.02 * h(seed + 5)], [w * 0.47, 0.14, 0.2], 0.04 * (h(seed + 7) - 0.5), 0.0);
             }
             x += w;
         }
     }
+    // Round window head: five voussoirs over the opening.
+    let (wc, wr) = ([-0.06f32, 1.06f32], 0.26f32);
+    for i in 0..5 {
+        let a = std::f32::consts::PI * (1.0 - (i as f32 + 0.5) / 5.0);
+        let c = [wc[0] + wr * a.cos(), wc[1] + wr * a.sin(), 0.0];
+        b.boxy(c, [0.07, 0.11, 0.21], 0.0, 0.0);
+        rot_z_last(b, 36, c, a - std::f32::consts::FRAC_PI_2);
+    }
+    // Merlons on the parapet that still stands.
+    for i in 0..3 {
+        b.boxy([-0.7 + i as f32 * 0.32, 1.98, 0.0], [0.09, 0.13, 0.21], 0.0, 0.0);
+    }
     b.boxy([0.7, 0.1, 0.38], [0.18, 0.1, 0.15], 0.7, 0.25);
     b.boxy([0.35, 0.08, 0.5], [0.13, 0.08, 0.12], 0.2, -0.3);
+    b.boxy([-0.05, 0.07, 0.42], [0.12, 0.07, 0.1], 1.1, 0.2);
 }
 
 fn rubble(b: &mut Builder) {
@@ -306,42 +335,42 @@ fn rubble(b: &mut Builder) {
 }
 
 fn trunk(b: &mut Builder) {
-    // Gnarled tapering trunk, leaning and twisting, on spread roots.
+    // C1 forest: a tall, straight, slender trunk (cedar / fir in mist), a
+    // small root flare and a few thin dead limbs high up. No gnarled bulk.
     b.tube(
         &[
-            ([0.0, 0.0, 0.0], 0.42, 0.36),
-            ([0.03, 0.35, 0.0], 0.24, 0.22),
-            ([0.08, 1.4, 0.04], 0.19, 0.18),
-            ([0.16, 2.6, 0.1], 0.15, 0.14),
-            ([0.22, 3.6, 0.12], 0.1, 0.1),
+            ([0.0, 0.0, 0.0], 0.22, 0.2),
+            ([0.0, 0.25, 0.0], 0.13, 0.12),
+            ([0.01, 1.6, 0.01], 0.105, 0.1),
+            ([0.03, 3.2, 0.02], 0.08, 0.078),
+            ([0.05, 4.55, 0.03], 0.045, 0.045),
         ],
         7,
-        0.25,
+        0.0,
         0.0,
         0,
     );
-    for i in 0..5u32 {
-        let a = i as f32 / 5.0 * std::f32::consts::TAU + 0.4;
-        let tip = [0.75 * a.cos(), 0.0, 0.75 * a.sin()];
-        let l = [0.2 * (a + 0.5).cos(), 0.28, 0.2 * (a + 0.5).sin()];
-        let r = [0.2 * (a - 0.5).cos(), 0.28, 0.2 * (a - 0.5).sin()];
+    for i in 0..4u32 {
+        let a = i as f32 / 4.0 * std::f32::consts::TAU + 0.7;
+        let tip = [0.38 * a.cos(), 0.0, 0.38 * a.sin()];
+        let l = [0.1 * (a + 0.6).cos(), 0.2, 0.1 * (a + 0.6).sin()];
+        let r = [0.1 * (a - 0.6).cos(), 0.2, 0.1 * (a - 0.6).sin()];
         b.tri(tip, l, r, [0.0, -1.0, 0.0]);
         b.tri(tip, r, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         b.tri(tip, [0.0, 0.0, 0.0], l, [0.0, 1.0, 0.0]);
     }
-    // Two bare branch stubs reaching out under the canopy.
-    b.tube(&[([0.1, 1.9, 0.05], 0.07, 0.07), ([0.75, 2.5, 0.3], 0.03, 0.03)], 5, 0.0, 0.0, 0);
-    b.tube(&[([0.12, 2.3, 0.08], 0.06, 0.06), ([-0.45, 2.9, -0.3], 0.03, 0.03)], 5, 0.0, 0.0, 0);
+    // Thin dead limbs, high and short, so the trunk line stays clean.
+    b.tube(&[([0.03, 2.9, 0.02], 0.03, 0.03), ([0.42, 3.25, 0.18], 0.012, 0.012)], 4, 0.0, 0.0, 0);
+    b.tube(&[([0.04, 3.5, 0.02], 0.028, 0.028), ([-0.36, 3.85, -0.2], 0.012, 0.012)], 4, 0.0, 0.0, 0);
 }
 
 fn canopy(b: &mut Builder) {
-    // Heavy clumps hanging off the trunk top: an inked mass, not a lollipop.
+    // Sparse high canopy: a few thin, flat sprays at the very top of the
+    // trunk, so the trunks (not leaf blobs) carry the forest read.
     let clumps = [
-        ([0.2, 3.5, 0.1], [1.0, 0.65, 0.95]),
-        ([0.85, 3.05, 0.35], [0.7, 0.5, 0.65]),
-        ([-0.45, 3.25, -0.35], [0.75, 0.55, 0.7]),
-        ([0.1, 4.05, -0.15], [0.65, 0.5, 0.6]),
-        ([-0.15, 2.95, 0.6], [0.6, 0.45, 0.55]),
+        ([0.08, 4.45, 0.03], [0.5, 0.2, 0.45]),
+        ([0.45, 4.1, 0.2], [0.38, 0.14, 0.32]),
+        ([-0.35, 4.25, -0.18], [0.36, 0.14, 0.3]),
     ];
     for (i, (c, r)) in clumps.iter().enumerate() {
         b.blob(*c, *r, 200 + i as u32 * 17);
@@ -381,6 +410,37 @@ pub fn kit() -> Kit {
     Kit { verts: b.v, ranges }
 }
 
+/// Height of each kit mesh (its highest vertex), in hex-radius units.
+pub fn prop_top(prop: Prop) -> f32 {
+    static TOPS: std::sync::OnceLock<[f32; PROPS.len()]> = std::sync::OnceLock::new();
+    TOPS.get_or_init(|| {
+        let k = kit();
+        let mut tops = [0.0; PROPS.len()];
+        for p in PROPS {
+            let (s, n) = k.ranges[p.index()];
+            tops[p.index()] = k.verts[s as usize..(s + n) as usize].iter().map(|v| v.0[1]).fold(0.0, f32::max);
+        }
+        tops
+    })[prop.index()]
+}
+
+/// Fighter headroom above the board's far row, in hex radii: the zoom cap
+/// keeps this band inside the board viewport (below the unit queue), so a
+/// prop whose top stays under it never crowds the HUD.
+pub const PROP_HEADROOM: f32 = 3.0;
+
+/// Uniform scale factor (0..1) that keeps a prop of world height `height`
+/// standing at iso depth `base_iso` ((x + z) / 2) under the headroom line
+/// over the board's far row `top_iso`; `None` when even a stub would poke
+/// above it (the prop is dropped, leaving the painted backdrop).
+pub fn headroom_fit(base_iso: f32, top_iso: f32, height: f32, size: f32) -> Option<f32> {
+    let allowed = base_iso - top_iso + PROP_HEADROOM * size;
+    if allowed <= 0.0 {
+        return None;
+    }
+    Some((allowed / height.max(1e-4)).min(1.0))
+}
+
 /// One placed prop: cell, kit mesh, hash (0..1) for scale / turn / tint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
@@ -405,7 +465,7 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
             let pick = h(id + 17);
             let hash = h(id + 33);
             let density = match biome {
-                Biome::Forest => 0.34,
+                Biome::Forest => 0.42,
                 Biome::Ruins => 0.22,
                 Biome::Snow => 0.28,
             };
@@ -514,7 +574,7 @@ mod tests {
         for e in crate::catalog::ENCOUNTERS.iter() {
             for biome in [Biome::Forest, Biome::Ruins, Biome::Snow] {
                 let props = layout(e.cols, e.rows, biome);
-                assert!(props.len() >= 12 && props.len() <= 160, "{} {biome:?} {}", e.id, props.len());
+                assert!(props.len() >= 12 && props.len() <= 200, "{} {biome:?} {}", e.id, props.len());
                 for p in &props {
                     let near = (0..e.cols)
                         .flat_map(|q| (0..e.rows).map(move |r| Axial::new(q, r)))
@@ -532,5 +592,43 @@ mod tests {
         for p in PROPS {
             assert!(!p.low().tall());
         }
+    }
+
+    #[test]
+    fn forest_trunks_are_tall_and_slender_with_a_high_sparse_canopy() {
+        let k = kit();
+        let span = |p: Prop| {
+            let (s, n) = k.ranges[p.index()];
+            let ys = k.verts[s as usize..(s + n) as usize].iter().map(|v| v.0[1]);
+            (ys.clone().fold(f32::MAX, f32::min), ys.fold(f32::MIN, f32::max))
+        };
+        let (_, top) = span(Prop::Trunk);
+        assert!(top > 4.0, "tall trunk {top}");
+        let (s, n) = k.ranges[Prop::Trunk.index()];
+        let shaft = k.verts[s as usize..(s + n) as usize]
+            .iter()
+            .filter(|v| v.0[1] > 0.6 && v.0[1] < 2.5)
+            .map(|v| v.0[0].hypot(v.0[2]))
+            .fold(0.0, f32::max);
+        assert!(shaft < 0.14, "slender shaft {shaft}");
+        let (lo, _) = span(Prop::Canopy);
+        assert!(lo > 3.6, "canopy sits high {lo}");
+        assert!(k.ranges[Prop::Canopy.index()].1 < 400, "sparse canopy");
+        for p in PROPS {
+            assert!((prop_top(p) - span(p).1).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn headroom_fit_keeps_far_props_under_the_queue() {
+        let size = 10.0;
+        // Beside the board: full height.
+        assert_eq!(headroom_fit(50.0, 0.0, 46.0, size), Some(1.0));
+        // Just behind the far row: shrunk so the top stays on the line.
+        let k = headroom_fit(-5.0, 0.0, 46.0, size).unwrap();
+        assert!(((-5.0 + PROP_HEADROOM * size) / 46.0 - k).abs() < 1e-5);
+        assert!(-5.0 - 46.0 * k >= -PROP_HEADROOM * size - 1e-3);
+        // Far behind it: dropped.
+        assert_eq!(headroom_fit(-40.0, 0.0, 46.0, size), None);
     }
 }
