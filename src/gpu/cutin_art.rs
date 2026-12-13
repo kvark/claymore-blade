@@ -57,6 +57,7 @@ impl Renderer {
         w: f32,
         h: f32,
     ) {
+        if std::env::var("CLAYMORE_NO_ART").is_ok() { return; } // DEBUG-SHOT
         self.draw_crit_art(rc, game, w, h);
         let (Some(cut), Some(combat)) = (game.cutin.as_ref(), game.combat.as_ref()) else {
             return;
@@ -104,9 +105,9 @@ impl Renderer {
                 CutInKind::Claw => &[(-0.06, 0.8), (0.0, 1.0), (0.06, 0.8)],
             };
             for &(dy, s) in rakes {
-                let sw = r[2] * 0.75 * s;
+                let sw = r[2] * 0.58 * s;
                 let sh = sw * 0.5 * w / h.max(1.0);
-                let sx = r[0] + r[2] * 0.2;
+                let sx = r[0] + r[2] * 0.40;
                 let sy = r[1] + r[3] * 0.5 - sh * 0.5 + dy;
                 let uv = match cut.kind {
                     CutInKind::Flash => [0.0, 0.0, p, 1.0],
