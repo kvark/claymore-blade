@@ -1552,3 +1552,152 @@ mod tests {
             }
         }
     }
+
+/// Decoded painted portrait: (width, height, RGBA8).
+pub type PaintedImage = (u32, u32, Vec<u8>);
+
+enum Slot {
+    Loading,
+    Ready(PaintedImage),
+    Failed,
+}
+
+type LoadResult = (&'static str, Result<PaintedImage, String>);
+
+/// Loads painted portrait files off the frame's critical path and keeps the
+/// decoded pixels in CPU memory, so reopening the Codex only re-uploads them.
+/// Native: a background thread reads and decodes. Wasm: an asynchronous XHR
+/// delivers the bytes, and each image is decoded on a later poll, one per
+/// poll. Each key is tried at most once per session; a failure is logged
+/// once and remembered.
+#[derive(Default)]
+pub struct PaintedLoader {
+    slots: std::collections::HashMap<&'static str, Slot>,
+    #[cfg(not(target_arch = "wasm32"))]
+    rx: Option<std::sync::mpsc::Receiver<LoadResult>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    tx: Option<std::sync::mpsc::Sender<LoadResult>>,
+    /// Wasm: fetched file bytes waiting to be decoded.
+    #[cfg(target_arch = "wasm32")]
+    fetched: std::rc::Rc<std::cell::RefCell<Vec<LoadResult>>>,
+}
+
+impl PaintedLoader {
+    /// Start loading a key unless it was already requested this session.
+    pub fn request(&mut self, key: &'static str) {
+        if self.slots.contains_key(key) {
+            return;
+        }
+        self.slots.insert(key, Slot::Loading);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.tx.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.tx = Some(tx);
+                self.rx = Some(rx);
+            }
+            let tx = self.tx.clone().unwrap();
+            let spawned = std::thread::Builder::new().name("painted-portrait".into()).spawn(move || {
+                let _ = tx.send((key, crate::io::load_rgba(key)));
+            });
+            if spawned.is_err() {
+                // No thread: fall back to loading here, still only once.
+                let r = crate::io::load_rgba(key);
+                self.finish(key, r);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if key.starts_with("portrait/") {
+                let r = crate::io::load_rgba(key);
+                self.finish(key, r);
+            } else if let Err(e) = fetch_async(key, self.fetched.clone()) {
+                self.finish(key, Err(e));
+            }
+        }
+    }
+
+    /// Collect finished loads. Returns the keys that failed just now.
+    pub fn poll(&mut self) -> Vec<&'static str> {
+        let mut results: Vec<LoadResult> = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rx) = &self.rx {
+            while let Ok(r) = rx.try_recv() {
+                results.push(r);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Decode at most one fetched file per poll.
+            let next = self.fetched.borrow_mut().pop();
+            if let Some((key, bytes)) = next {
+                let decoded = bytes.and_then(|(_, _, b)| crate::io::decode_rgba(key, &b));
+                results.push((key, decoded));
+            }
+        }
+        let mut failed = Vec::new();
+        for (key, r) in results {
+            if r.is_err() {
+                failed.push(key);
+            }
+            self.finish(key, r);
+        }
+        failed
+    }
+
+    fn finish(&mut self, key: &'static str, r: Result<PaintedImage, String>) {
+        let slot = match r {
+            Ok(img) => Slot::Ready(img),
+            Err(e) => {
+                log::warn!("painted portrait {key}: {e} (not retried)");
+                Slot::Failed
+            }
+        };
+        self.slots.insert(key, slot);
+    }
+
+    /// The decoded image, if it has loaded.
+    pub fn ready(&self, key: &str) -> Option<&PaintedImage> {
+        match self.slots.get(key) {
+            Some(Slot::Ready(img)) => Some(img),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn failed(&self, key: &str) -> bool {
+        matches!(self.slots.get(key), Some(Slot::Failed))
+    }
+
+    #[cfg(test)]
+    pub fn requested(&self, key: &str) -> bool {
+        self.slots.contains_key(key)
+    }
+}
+
+/// Wasm: start an asynchronous GET; the bytes (or an error) land in out.
+#[cfg(target_arch = "wasm32")]
+fn fetch_async(key: &'static str, out: std::rc::Rc<std::cell::RefCell<Vec<LoadResult>>>) -> Result<(), String> {
+    use wasm_bindgen::JsCast;
+    let xhr = web_sys::XmlHttpRequest::new().map_err(|e| format!("{e:?}"))?;
+    xhr.override_mime_type("text/plain; charset=x-user-defined").map_err(|e| format!("{e:?}"))?;
+    xhr.open_with_async("GET", key, true).map_err(|e| format!("{e:?}"))?;
+    let x = xhr.clone();
+    let done = out.clone();
+    let onload = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let status = x.status().unwrap_or(0);
+        let r = if status != 200 {
+            Err(format!("GET {key} -> {status}"))
+        } else {
+            let text = x.response_text().ok().flatten().unwrap_or_default();
+            Ok((0, 0, text.chars().map(|c| { let u = c as u32; if u < 256 { u as u8 } else { (u & 0xff) as u8 } }).collect()))
+        };
+        done.borrow_mut().push((key, r));
+    });
+    xhr.set_onload(Some(onload.unchecked_ref()));
+    let onerror = wasm_bindgen::closure::Closure::once_into_js(move || {
+        out.borrow_mut().push((key, Err(format!("GET {key} failed"))));
+    });
+    xhr.set_onerror(Some(onerror.unchecked_ref()));
+    xhr.send().map_err(|e| format!("{e:?}"))
+}

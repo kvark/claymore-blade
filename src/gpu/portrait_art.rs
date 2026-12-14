@@ -13,6 +13,8 @@ const BUST_H: f32 = 0.62;
 const BUST_ASPECT: f32 = portrait_art::SCENE_W / portrait_art::SCENE_H;
 /// Widest a bust may get (portrait phones), as a fraction of the screen width.
 const BUST_MAX_W: f32 = 0.46;
+/// Cards the Codex draws (crate::gpu::panels).
+const CODEX_CARDS: usize = 8;
 /// Frames a replaced texture is kept alive before it is destroyed.
 const RETIRE_FRAMES: u32 = 4;
 
@@ -23,9 +25,13 @@ pub(super) struct PortraitArt {
     /// Every HUD bust has landed: enemy cards stop applying the old
     /// flesh-toning pass meant for the painted portraits.
     pub(super) hud_inked: bool,
-    /// Painted portraits the inked HUD busts replaced and that were freed
-    /// instead of parked: reloaded from assets only while the Codex is open.
-    freed: Vec<&'static str>,
+    /// Painted portrait keys whose file texture an inked HUD bust replaced
+    /// (freed, or parked under painted/<key> while the Codex was open).
+    replaced: Vec<&'static str>,
+    /// Background loader and CPU cache of the painted portraits.
+    painted: portrait_art::PaintedLoader,
+    /// Painted textures uploaded this Codex visit, at most one per poll.
+    uploaded_this_visit: usize,
     /// The Codex was open on the previous poll.
     codex_open: bool,
     /// Speaker line on screen, its length, and the fx time it appeared, for
@@ -49,9 +55,10 @@ pub(crate) const SCENE_TEXT_X: f32 = 0.12;
 
 /// Mouth frame cycle: closed, half, open, half, ...
 fn mouth_cycle(step: u32) -> Mouth {
+    // Starts on half open, so a line never begins on a closed mouth.
     match step % 4 {
-        1 | 3 => Mouth::Half,
-        2 => Mouth::Open,
+        0 | 2 => Mouth::Half,
+        1 => Mouth::Open,
         _ => Mouth::Closed,
     }
 }
@@ -69,7 +76,9 @@ impl PortraitArt {
             retired: Vec::new(),
             hud_left,
             hud_inked: false,
-            freed: Vec::new(),
+            replaced: Vec::new(),
+            painted: portrait_art::PaintedLoader::default(),
+            uploaded_this_visit: 0,
             codex_open: false,
             line: std::cell::Cell::new(None),
             line_t0: std::cell::Cell::new(0.0),
@@ -159,6 +168,11 @@ impl Renderer {
                 // its key remembered so the Codex can reload it on demand.
                 let painted_file = key.starts_with("art/") || key.starts_with("sprites/");
                 if painted_file && self.portraits.codex_open {
+                    if let Some(k) = portrait_art::ALL.iter().filter_map(|w| w.hud_key()).find(|k| *k == key) {
+                        if !self.portraits.replaced.contains(&k) {
+                            self.portraits.replaced.push(k);
+                        }
+                    }
                     let painted = format!("{PAINTED_PREFIX}{key}");
                     if let Some(old) = self.images.insert(painted, prev) {
                         self.portraits.retired.push((0, old));
@@ -166,8 +180,8 @@ impl Renderer {
                 } else {
                     if painted_file {
                         if let Some(k) = portrait_art::ALL.iter().filter_map(|w| w.hud_key()).find(|k| *k == key) {
-                            if !self.portraits.freed.contains(&k) {
-                                self.portraits.freed.push(k);
+                            if !self.portraits.replaced.contains(&k) {
+                                self.portraits.replaced.push(k);
                             }
                         }
                     }
@@ -181,31 +195,65 @@ impl Renderer {
         }
     }
 
-    /// Load the freed painted portraits when the Codex opens; free them
-    /// again (after a few frames) when it closes.
+    /// Painted portrait keys the Codex draws (its cards), if an inked bust
+    /// has replaced them.
+    fn codex_painted_keys(&self) -> Vec<&'static str> {
+        crate::catalog::WARRIORS
+            .iter()
+            .take(CODEX_CARDS)
+            .filter_map(|wr| portrait_art::ALL.iter().filter_map(|w| w.hud_key()).find(|k| *k == wr.portrait))
+            .filter(|k| self.portraits.replaced.contains(k))
+            .collect()
+    }
+
+    /// While the Codex is open: ask the background loader for the painted
+    /// portraits its cards show, and upload at most one decoded image per
+    /// poll. Until a painted portrait is up, the card draws the inked bust.
+    /// When the Codex closes, every parked painted texture is freed,
+    /// whether it was parked or uploaded, and whatever state the bake is in.
     fn sync_painted(&mut self, context: &gpu::Context, codex_open: bool) {
+        self.portraits.painted.poll();
         if codex_open {
-            for key in self.portraits.freed.clone() {
+            if !self.portraits.codex_open {
+                self.portraits.uploaded_this_visit = 0;
+            }
+            let keys = self.codex_painted_keys();
+            for key in &keys {
+                self.portraits.painted.request(key);
+            }
+            // One upload per poll keeps each frame's share small.
+            for key in keys {
                 let painted = format!("{PAINTED_PREFIX}{key}");
                 if self.images.contains_key(&painted) {
                     continue;
                 }
-                match crate::io::load_rgba(key) {
-                    Ok((w, h, px)) => {
-                        let tex = super::util::upload_rgba(context, &painted, w, h, &px);
-                        self.images.insert(painted, tex);
-                    }
-                    Err(e) => log::warn!("painted portrait {key}: {e}"),
+                if let Some((w, h, px)) = self.portraits.painted.ready(key) {
+                    let tex = super::util::upload_rgba(context, &painted, *w, *h, px);
+                    self.images.insert(painted, tex);
+                    self.portraits.uploaded_this_visit += 1;
+                    break;
                 }
             }
-        } else if self.portraits.codex_open {
-            for key in &self.portraits.freed {
-                if let Some(t) = self.images.remove(&format!("{PAINTED_PREFIX}{key}")) {
+        } else {
+            // Also catches textures parked while the Codex was open, and a
+            // Codex that closes in the same frame the bake lands.
+            let parked: Vec<String> = Self::painted_keys_to_free(codex_open, self.images.keys()).into_iter().cloned().collect();
+            for k in parked {
+                if let Some(t) = self.images.remove(&k) {
                     self.portraits.retired.push((0, t));
                 }
             }
         }
         self.portraits.codex_open = codex_open;
+    }
+
+    /// Painted textures to drop now: all of them while the Codex is closed.
+    fn painted_keys_to_free<'a>(codex_open: bool, keys: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+        if codex_open {
+            Vec::new()
+        } else {
+            keys.filter(|k| k.starts_with(PAINTED_PREFIX)).collect()
+        }
     }
 
     /// Scene busts. Back pass (under the text plate): the other people on
@@ -318,5 +366,67 @@ mod layout_tests {
         let seen: Vec<Mouth> = (0..4).map(mouth_cycle).collect();
         assert!(seen.contains(&Mouth::Closed) && seen.contains(&Mouth::Half) && seen.contains(&Mouth::Open));
         assert!(speak_time(5) >= 1.0 && speak_time(500) <= 4.0);
+    }
+}
+
+#[cfg(test)]
+mod painted_tests {
+    use super::*;
+
+    #[test]
+    fn failed_painted_load_is_tried_once_and_remembered() {
+        let mut l = portrait_art::PaintedLoader::default();
+        let key = "art/does-not-exist-painted-test.jpg";
+        l.request(key);
+        assert!(l.requested(key));
+        let mut failed_reports = 0;
+        for _ in 0..2000 {
+            failed_reports += l.poll().len();
+            // Re-requesting (as every Codex frame does) must not retry.
+            l.request(key);
+            if l.failed(key) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..10 {
+            l.request(key);
+            failed_reports += l.poll().len();
+        }
+        assert!(l.failed(key), "missing file is remembered as failed");
+        assert_eq!(failed_reports, 1, "failure reported once");
+        assert!(l.ready(key).is_none());
+    }
+
+    #[test]
+    fn painted_loads_decode_in_the_background_and_stay_cached() {
+        let mut l = portrait_art::PaintedLoader::default();
+        l.request("art/clare.jpg");
+        for _ in 0..60000 {
+            l.poll();
+            if l.ready("art/clare.jpg").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (w, h, px) = l.ready("art/clare.jpg").expect("clare painted portrait loads");
+        assert_eq!(px.len() as u32, w * h * 4);
+        l.request("art/clare.jpg");
+        assert!(l.ready("art/clare.jpg").is_some(), "cache survives re-requests");
+    }
+}
+
+#[cfg(test)]
+mod leak_tests {
+    use super::*;
+
+    #[test]
+    fn closing_the_codex_frees_painted_textures_parked_before_the_bake_finished() {
+        // Codex opened before the inked bake landed: the bake then parked
+        // the painted file textures under painted/<key>.
+        let keys: Vec<String> = ["art/clare.jpg", "painted/art/clare.jpg", "painted/art/raki.jpg", "portrait/scene/clare"].iter().map(|s| s.to_string()).collect();
+        assert!(Renderer::painted_keys_to_free(true, keys.iter()).is_empty(), "kept while the Codex is open");
+        let freed = Renderer::painted_keys_to_free(false, keys.iter());
+        assert_eq!(freed, vec![&keys[1], &keys[2]], "every parked painted texture goes when it closes");
     }
 }
