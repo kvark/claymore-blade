@@ -342,6 +342,14 @@ struct Look {
     mouth_w: f32,
     mouth_y: f32,
     smile: f32,
+    /// Grin: idle mouth shows teeth (Helen).
+    grin: bool,
+    /// How far the upper lid drops over the iris, 0..1 (narrow, cool eyes).
+    lid: f32,
+    /// Cheek width factor (1 = the template; > 1 fuller, < 1 gaunt).
+    cheek: f32,
+    /// Chin width factor (1 = pointed anime chin; > 1 blunt).
+    chin_w: f32,
 }
 
 const SKIN: Rgba = [0.96, 0.89, 0.83, 1.0];
@@ -366,12 +374,23 @@ fn look(who: Who) -> Look {
         mouth_w: 13.0,
         mouth_y: 62.0,
         smile: -1.0,
+        grin: false,
+        lid: 0.0,
+        cheek: 1.0,
+        chin_w: 1.0,
     };
     match who {
-        Who::Clare => Look { angry: 6.0, eye_h: 14.0, ..base },
-        Who::Miria => Look { hair: [0.96, 0.93, 0.80, 1.0], eye_h: 11.5, lift: 5.0, angry: 3.0, brow: 22.0, jaw: 0.68, smile: 2.0, mouth_w: 12.0, ..base },
-        Who::Helen => Look { hair: [0.93, 0.86, 0.66, 1.0], hair_shade: [0.62, 0.55, 0.38, 1.0], w: 67.0, jaw: 0.8, eye_h: 17.0, eye_w: 29.0, angry: 0.0, brow: 27.0, mouth_w: 20.0, mouth_y: 63.0, smile: 7.0, ..base },
-        Who::Deneve => Look { hair: [0.90, 0.86, 0.68, 1.0], hair_shade: [0.58, 0.54, 0.40, 1.0], w: 61.0, jaw: 0.7, chin: 102.0, eye_h: 13.5, angry: 1.0, mouth_w: 11.0, smile: 0.5, ..base },
+        // Stern, oval face, level heavy brows, a straight set mouth.
+        Who::Clare => Look { angry: 7.0, eye_h: 14.0, lid: 0.12, smile: -1.5, ..base },
+        // Cool and composed: long oval face, narrow eyes under a low lid,
+        // thin level brows, a small calm mouth.
+        Who::Miria => Look { hair: [0.96, 0.93, 0.80, 1.0], w: 59.0, jaw: 0.66, chin: 104.0, cheek: 0.96, eye_h: 9.5, eye_w: 29.0, lift: 1.0, angry: 0.5, brow: 21.0, lid: 0.42, smile: 0.5, mouth_w: 10.0, ..base },
+        // Grinning and cocky: wider, rounder face with full cheeks, big open
+        // eyes, brows raised and arched, a wide grin.
+        Who::Helen => Look { hair: [0.93, 0.84, 0.60, 1.0], hair_shade: [0.62, 0.53, 0.34, 1.0], w: 71.0, jaw: 0.92, chin: 93.0, cheek: 1.06, chin_w: 1.5, eye_h: 19.0, eye_w: 29.0, lift: 2.0, angry: -5.0, brow: 31.0, mouth_w: 22.0, mouth_y: 62.0, smile: 8.0, grin: true, ..base },
+        // Stern and sharp: long angular face, high cheekbones, a square jaw
+        // and blunt chin, narrow hard eyes, heavy brows angled down.
+        Who::Deneve => Look { hair: [0.88, 0.84, 0.64, 1.0], hair_shade: [0.56, 0.52, 0.38, 1.0], w: 62.0, jaw: 0.92, chin: 106.0, cheek: 1.0, chin_w: 2.2, eye_h: 11.0, eye_w: 28.0, lift: -1.0, angry: 10.0, brow: 21.0, lid: 0.25, mouth_w: 14.0, mouth_y: 66.0, smile: -3.0, ..base },
         Who::Raki => Look { skin: [0.90, 0.78, 0.66, 1.0], hair: [0.12, 0.09, 0.08, 1.0], hair_shade: [0.04, 0.03, 0.03, 1.0], iris: [0.42, 0.26, 0.14, 1.0], w: 66.0, jaw: 0.9, chin: 92.0, eye_x: 29.0, eye_y: 14.0, eye_w: 28.0, eye_h: 19.0, lift: 0.0, brow: 30.0, angry: -2.0, mouth_w: 11.0, mouth_y: 62.0, smile: -2.0, ..base },
         Who::Ophelia => Look { skin: [0.97, 0.90, 0.88, 1.0], hair: [0.10, 0.07, 0.12, 1.0], hair_shade: [0.02, 0.01, 0.03, 1.0], iris: [0.95, 0.74, 0.22, 1.0], lip: [0.45, 0.07, 0.12, 1.0], w: 62.0, jaw: 0.66, chin: 100.0, eye_h: 14.0, lift: 6.0, angry: 2.0, mouth_w: 15.0, smile: 6.0, ..base },
         Who::Elder => Look { skin: [0.86, 0.74, 0.62, 1.0], hair: [0.88, 0.86, 0.80, 1.0], hair_shade: [0.50, 0.48, 0.44, 1.0], iris: [0.30, 0.22, 0.16, 1.0], lip: [0.5, 0.32, 0.28, 1.0], w: 64.0, jaw: 0.85, chin: 94.0, eye_h: 9.0, eye_w: 24.0, lift: -1.0, angry: -3.0, brow: 22.0, mouth_y: 66.0, ..base },
@@ -382,14 +401,14 @@ fn look(who: Who) -> Look {
 /// Head outline.
 fn face_poly(l: &Look) -> Vec<P> {
     let w = l.w;
-    let half = [[0.0, -94.0], [0.6 * w, -90.0], [0.95 * w, -58.0], [w, -14.0], [0.94 * w, 26.0], [0.72 * l.jaw * w, 62.0], [0.3 * l.jaw * w, l.chin - 8.0], [0.0, l.chin]];
+    let half = [[0.0, -94.0], [0.6 * w, -90.0], [0.95 * w, -58.0], [w, -14.0], [0.94 * l.cheek * w, 26.0], [0.72 * l.jaw * w, 62.0], [0.3 * l.jaw * l.chin_w * w, l.chin - 8.0], [0.0, l.chin]];
     mirrored(&half, 8)
 }
 
 /// Right half of the jaw contour from the cheekbone down (for shading).
 fn right_cheek(l: &Look) -> Vec<P> {
     let w = l.w;
-    smooth(&[[0.95 * w, -40.0], [w, -8.0], [0.94 * w, 26.0], [0.72 * l.jaw * w, 62.0], [0.3 * l.jaw * w, l.chin - 8.0], [0.0, l.chin]], false, 8)
+    smooth(&[[0.95 * w, -40.0], [w, -8.0], [0.94 * l.cheek * w, 26.0], [0.72 * l.jaw * w, 62.0], [0.3 * l.jaw * l.chin_w * w, l.chin - 8.0], [0.0, l.chin]], false, 8)
 }
 
 /// Manga cel shadow: a band down the shadow side of the cheek (light from the
@@ -423,7 +442,8 @@ fn eye(p: &mut Pen, l: &Look, sgn: f32, mood: f32, iris: Rgba, slit: bool) {
     let (hw, eh) = (l.eye_w * 0.5, l.eye_h);
     let inner = [cx - sgn * hw, cy + 2.0];
     let outer = [cx + sgn * hw, cy - l.lift];
-    let upper = [inner, [cx - sgn * hw * 0.35, cy - eh * 0.95], [cx + sgn * hw * 0.3, cy - eh * 1.05], outer];
+    let drop = l.lid * eh;
+    let upper = [inner, [cx - sgn * hw * 0.35, cy - eh * 0.95 + drop], [cx + sgn * hw * 0.3, cy - eh * 1.05 + drop], outer];
     let lower = [outer, [cx + sgn * hw * 0.2, cy + eh * 0.5], [cx - sgn * hw * 0.4, cy + eh * 0.5], inner];
     let mut white = bez(&[upper[0], upper[1], upper[2], upper[3]], 10);
     white.extend(bez(&[lower[0], lower[1], lower[2], lower[3]], 8));
@@ -443,7 +463,7 @@ fn eye(p: &mut Pen, l: &Look, sgn: f32, mood: f32, iris: Rgba, slit: bool) {
     }
     p.outline(&ellipse([ix, cy - 1.0], hw * 0.52, eh * 0.9, 0.0), 1.2);
     // Thick tapered upper lash line with a flick past the outer corner.
-    let lash = bez(&[[inner[0] - sgn * 2.0, inner[1] + 1.0], [cx - sgn * hw * 0.4, cy - eh * 1.25], [cx + sgn * hw * 0.35, cy - eh * 1.3], [outer[0] + sgn * 3.0, outer[1] + 1.0]], 12);
+    let lash = bez(&[[inner[0] - sgn * 2.0, inner[1] + 1.0], [cx - sgn * hw * 0.4, cy - eh * 1.25 + drop], [cx + sgn * hw * 0.35, cy - eh * 1.3 + drop], [outer[0] + sgn * 3.0, outer[1] + 1.0]], 12);
     p.stroke(&lash, 2.0, 5.5, 2.5, INK);
     p.stroke(&[[outer[0] + sgn * 2.0, outer[1]], [outer[0] + sgn * 9.0, outer[1] - 4.0]], 3.0, 2.0, 0.4, INK);
     p.stroke(&bez(&[lower[0], lower[1], lower[2], lower[3]], 8), 0.4, 1.5, 0.4, INK);
@@ -468,6 +488,14 @@ fn mouth(p: &mut Pen, l: &Look, talk: bool) {
         p.fill(&[[-w * 0.5, y - 3.5], [w * 0.5, y - 3.5], [w * 0.4, y + 1.5], [-w * 0.4, y + 1.5]], BONE);
         p.fill(&smooth(&[[-w * 0.4, y + 9.0], [0.0, y + 4.0], [w * 0.4, y + 9.0], [0.0, y + 12.0]], true, 5), l.lip);
         p.outline(&open, 1.6);
+    } else if l.grin {
+        // Open grin: teeth between a curved upper lip and a round lower lip.
+        let g = smooth(&[[-w, y - k], [-w * 0.4, y + 1.0], [w * 0.4, y + 1.0], [w, y - k], [w * 0.7, y + 8.0], [0.0, y + 12.0], [-w * 0.7, y + 8.0]], true, 8);
+        p.fill(&g, BONE);
+        p.stroke(&smooth(&[[-w * 0.9, y - k + 1.0], [0.0, y + 1.5], [w * 0.9, y - k + 1.0]], false, 6), 0.4, 1.0, 0.4, [0.3, 0.25, 0.25, 0.6]);
+        p.outline(&g, 1.8);
+        p.stroke(&[[-w - 3.0, y - k - 1.0], [-w + 2.0, y - k + 3.0]], 0.4, 1.6, 0.4, INK);
+        p.stroke(&[[w + 3.0, y - k - 1.0], [w - 2.0, y - k + 3.0]], 0.4, 1.6, 0.4, INK);
     } else {
         let line = smooth(&[[-w, y - k], [-w * 0.4, y + 1.0], [w * 0.4, y + 1.0], [w, y - k]], false, 8);
         p.stroke(&line, 0.6, 3.0, 0.6, INK);
@@ -513,16 +541,6 @@ fn suit(p: &mut Pen, cloak: Option<Rgba>, pauldrons: u8) {
     p.fill(&[[-10.0, 133.0], [10.0, 133.0], [10.0, 138.0], [-10.0, 138.0]], SILVER);
 }
 
-/// Short bob with a ragged fringe: the Clare silhouette.
-fn hair_short(p: &mut Pen, l: &Look, long_side: f32, swoop: f32, talk_lift: f32) {
-    let w = l.w;
-    let back = mirrored(&[[0.0, -140.0], [66.0, -128.0], [w + 22.0, -64.0], [w + 28.0, 4.0], [w + 20.0, 56.0 + long_side], [w - 8.0, 70.0 + long_side], [w * 0.45, 40.0], [0.0, 30.0]], 6);
-    p.fill(&back, l.hair_shade);
-    p.hatch(&back, [0.15, 0.13, 0.08, 0.7], 1.25, 5.0, 1.5);
-    p.outline(&back, 3.0);
-    let _ = (swoop, talk_lift);
-}
-
 fn fringe(p: &mut Pen, l: &Look, tips: &[P], depth: f32, top: f32, spread: f32) {
     let w = l.w;
     let mut outer = smooth(&[[w + spread, -4.0], [w + spread + 4.0, -60.0], [74.0, -118.0 + top], [0.0, -136.0 + top], [-74.0, -118.0 + top], [-w - spread - 4.0, -60.0], [-w - spread, -4.0]], false, 8);
@@ -546,6 +564,142 @@ fn fringe(p: &mut Pen, l: &Look, tips: &[P], depth: f32, top: f32, spread: f32) 
     p.outline(&outer, 3.2);
 }
 
+
+/// Hair drawn as one filled silhouette: outline points in order, then the
+/// ink strand lines, gloss and outline.
+
+/// Small marks that set the faces apart: freckles on Helen, a faint scar
+/// across Deneve's cheek.
+fn markings(p: &mut Pen, l: &Look, who: Who) {
+    match who {
+        Who::Helen => {
+            for (x, y) in [(-46.0, 34.0), (-38.0, 40.0), (-30.0, 33.0), (-41.0, 46.0), (44.0, 35.0), (36.0, 41.0), (30.0, 34.0)] {
+                p.fill(&ellipse([x, y], 1.8, 1.5, 0.0), [0.55, 0.36, 0.24, 0.75]);
+            }
+        }
+        Who::Deneve => {
+            let x = l.w * 0.62;
+            p.stroke(&[[x - 4.0, 26.0], [x + 10.0, 50.0]], 0.6, 2.4, 0.4, [0.62, 0.36, 0.34, 0.9]);
+            p.stroke(&[[x + 1.0, 32.0], [x - 4.0, 36.0]], 0.3, 1.3, 0.3, [0.62, 0.36, 0.34, 0.8]);
+            p.stroke(&[[x + 5.0, 40.0], [x + 10.0, 37.0]], 0.3, 1.3, 0.3, [0.62, 0.36, 0.34, 0.8]);
+        }
+        _ => {}
+    }
+}
+
+fn hair_shape(p: &mut Pen, l: &Look, outline: &[P], strands: &[(P, P, P)], gloss: Option<[P; 4]>, shade: f32) {
+    let shape = smooth(outline, true, 5);
+    p.fill(&shape, l.hair);
+    p.fill_with(&shape, |x, y| {
+        let t = ((y + 120.0) / 110.0).clamp(0.0, 1.0);
+        let k = shade * t + 0.05 * ((x + 60.0) / 120.0).clamp(0.0, 1.0);
+        [l.hair[0] * (1.0 - k), l.hair[1] * (1.0 - k), l.hair[2] * (1.0 - k * 1.1), 1.0]
+    });
+    if let Some(g) = gloss {
+        p.stroke(&smooth(&g, false, 8), 1.0, 8.0, 1.0, [1.0, 0.99, 0.95, 0.9]);
+    }
+    for (a, b, c) in strands {
+        p.stroke(&smooth(&[*a, *b, *c], false, 6), 0.4, 2.2, 0.3, INK);
+    }
+    p.outline(&shape, 3.2);
+}
+
+fn back_mass(p: &mut Pen, l: &Look, half: &[P], hatch_angle: f32) {
+    let back = mirrored(half, 6);
+    p.fill(&back, l.hair_shade);
+    p.hatch(&back, [0.15, 0.13, 0.08, 0.7], hatch_angle, 5.0, 1.5);
+    p.outline(&back, 3.0);
+}
+
+/// Clare: short bob cut at the jaw, blunt straight bangs across the brow,
+/// straight side locks framing the cheeks.
+fn hair_clare(p: &mut Pen, l: &Look) {
+    let w = l.w;
+    let outline = [
+        [-w - 16.0, 66.0], [-w - 20.0, -30.0], [-w - 14.0, -92.0], [-58.0, -130.0], [0.0, -140.0], [58.0, -130.0], [w + 14.0, -92.0], [w + 20.0, -30.0], [w + 16.0, 66.0],
+        [w - 2.0, 72.0], [w - 6.0, 20.0], [w - 10.0, -16.0],
+        [50.0, -19.0], [24.0, -21.0], [0.0, -21.0], [-24.0, -21.0], [-50.0, -19.0],
+        [-w + 10.0, -16.0], [-w + 6.0, 20.0], [-w + 2.0, 72.0],
+    ];
+    let strands = [
+        ([-40.0, -118.0], [-42.0, -70.0], [-44.0, -22.0]),
+        ([-14.0, -124.0], [-15.0, -72.0], [-16.0, -22.0]),
+        ([14.0, -124.0], [15.0, -72.0], [16.0, -22.0]),
+        ([40.0, -118.0], [42.0, -70.0], [44.0, -22.0]),
+        ([-w - 6.0, -70.0], [-w - 8.0, 0.0], [-w - 6.0, 60.0]),
+        ([w + 6.0, -70.0], [w + 8.0, 0.0], [w + 6.0, 60.0]),
+    ];
+    hair_shape(p, l, &outline, &strands, Some([[-56.0, -104.0], [-20.0, -122.0], [24.0, -122.0], [60.0, -104.0]]), 0.22);
+    // Blunt edge shadow line under the bangs.
+    p.stroke(&[[-50.0, -15.0], [0.0, -17.0], [50.0, -15.0]], 0.6, 1.6, 0.6, [0.2, 0.18, 0.12, 0.55]);
+}
+
+/// Helen: short tousled hair, choppy uneven bangs swept up off the brow,
+/// flicked-out ends at the jaw, a cowlick at the crown.
+fn hair_helen(p: &mut Pen, l: &Look) {
+    let w = l.w;
+    let outline = [
+        [-w - 18.0, 30.0], [-w - 24.0, -40.0], [-w - 10.0, -100.0], [-50.0, -134.0], [-6.0, -142.0], [12.0, -160.0], [26.0, -140.0], [60.0, -128.0], [w + 12.0, -96.0], [w + 24.0, -36.0], [w + 18.0, 34.0],
+        [w + 2.0, 10.0], [w - 4.0, -22.0],
+        [58.0, -30.0], [46.0, -44.0], [30.0, -28.0], [14.0, -46.0], [-4.0, -30.0], [-20.0, -48.0], [-38.0, -32.0], [-52.0, -42.0],
+        [-w + 4.0, -20.0], [-w + 2.0, 12.0],
+    ];
+    let strands = [
+        ([-44.0, -120.0], [-50.0, -80.0], [-46.0, -44.0]),
+        ([-16.0, -128.0], [-18.0, -86.0], [-14.0, -48.0]),
+        ([20.0, -130.0], [24.0, -86.0], [22.0, -46.0]),
+        ([48.0, -114.0], [56.0, -76.0], [52.0, -34.0]),
+        ([-w - 8.0, -60.0], [-w - 14.0, -10.0], [-w - 6.0, 24.0]),
+        ([w + 8.0, -60.0], [w + 14.0, -10.0], [w + 6.0, 28.0]),
+    ];
+    hair_shape(p, l, &outline, &strands, Some([[-50.0, -108.0], [-16.0, -124.0], [22.0, -124.0], [54.0, -106.0]]), 0.2);
+}
+
+/// Miria: long straight hair falling past the shoulders, parted to the
+/// side; a long sweep of bangs crosses the brow from the part.
+fn hair_miria(p: &mut Pen, l: &Look) {
+    let w = l.w;
+    // Front: side locks down past the jaw; bangs from a part left of centre
+    // sweeping right, the short side on the left.
+    let outline = [
+        [-w - 14.0, 120.0], [-w - 22.0, 20.0], [-w - 16.0, -80.0], [-60.0, -128.0], [0.0, -140.0], [60.0, -128.0], [w + 16.0, -80.0], [w + 22.0, 20.0], [w + 14.0, 120.0],
+        [w - 4.0, 126.0], [w - 8.0, 30.0], [w - 12.0, -14.0],
+        [56.0, -10.0], [30.0, -16.0], [6.0, -30.0], [-14.0, -48.0], [-22.0, -62.0],
+        [-34.0, -40.0], [-50.0, -26.0], [-w + 10.0, -12.0],
+        [-w + 8.0, 30.0], [-w + 4.0, 126.0],
+    ];
+    let strands = [
+        ([-22.0, -64.0], [14.0, -44.0], [52.0, -14.0]),
+        ([-20.0, -80.0], [24.0, -70.0], [60.0, -40.0]),
+        ([-24.0, -70.0], [-40.0, -50.0], [-54.0, -28.0]),
+        ([-w - 4.0, -60.0], [-w - 8.0, 30.0], [-w - 4.0, 116.0]),
+        ([w + 4.0, -60.0], [w + 8.0, 30.0], [w + 4.0, 116.0]),
+        ([-10.0, -130.0], [-18.0, -100.0], [-22.0, -66.0]),
+    ];
+    hair_shape(p, l, &outline, &strands, Some([[-50.0, -108.0], [-16.0, -126.0], [22.0, -126.0], [54.0, -108.0]]), 0.2);
+}
+
+/// Deneve: long straight hair to the chest, a centre part with the hair
+/// falling in two curtains that frame the face, no bangs over the brow.
+fn hair_deneve(p: &mut Pen, l: &Look) {
+    let w = l.w;
+    let outline = [
+        [-w - 16.0, 170.0], [-w - 24.0, 40.0], [-w - 18.0, -70.0], [-62.0, -126.0], [0.0, -140.0], [62.0, -126.0], [w + 18.0, -70.0], [w + 24.0, 40.0], [w + 16.0, 170.0],
+        [w - 2.0, 176.0], [w - 8.0, 60.0], [w - 14.0, -10.0],
+        [44.0, -40.0], [20.0, -76.0], [2.0, -112.0], [0.0, -118.0], [-2.0, -112.0], [-20.0, -76.0], [-44.0, -40.0],
+        [-w + 14.0, -10.0], [-w + 8.0, 60.0], [-w + 2.0, 176.0],
+    ];
+    let strands = [
+        ([0.0, -118.0], [22.0, -70.0], [46.0, -36.0]),
+        ([2.0, -130.0], [36.0, -96.0], [60.0, -50.0]),
+        ([0.0, -118.0], [-22.0, -70.0], [-46.0, -36.0]),
+        ([-2.0, -130.0], [-36.0, -96.0], [-60.0, -50.0]),
+        ([-w - 6.0, -40.0], [-w - 10.0, 60.0], [-w - 6.0, 166.0]),
+        ([w + 6.0, -40.0], [w + 10.0, 60.0], [w + 6.0, 166.0]),
+    ];
+    hair_shape(p, l, &outline, &strands, Some([[-54.0, -104.0], [-24.0, -124.0], [24.0, -124.0], [54.0, -104.0]]), 0.22);
+}
+
 fn draw_clare_like(p: &mut Pen, l: &Look, who: Who, talk: bool) {
     let cloak = match who {
         Who::Miria => Some([0.80, 0.80, 0.78, 1.0]),
@@ -556,19 +710,24 @@ fn draw_clare_like(p: &mut Pen, l: &Look, who: Who, talk: bool) {
     // Back hair by character.
     match who {
         Who::Deneve => {
-            let back = mirrored(&[[0.0, -140.0], [70.0, -128.0], [l.w + 24.0, -60.0], [l.w + 34.0, 40.0], [l.w + 44.0, 150.0], [l.w + 30.0, 230.0], [l.w * 0.5, 240.0], [0.0, 200.0]], 6);
-            p.fill(&back, l.hair_shade);
-            p.hatch(&back, [0.15, 0.13, 0.08, 0.7], 1.45, 5.0, 1.5);
-            p.outline(&back, 3.0);
+            let w = l.w;
+            back_mass(p, l, &[[0.0, -142.0], [70.0, -130.0], [w + 26.0, -60.0], [w + 36.0, 40.0], [w + 46.0, 150.0], [w + 34.0, 240.0], [w * 0.5, 250.0], [0.0, 220.0]], 1.45);
+        }
+        Who::Miria => {
+            let w = l.w;
+            back_mass(p, l, &[[0.0, -142.0], [70.0, -130.0], [w + 26.0, -60.0], [w + 34.0, 40.0], [w + 40.0, 150.0], [w + 30.0, 240.0], [w * 0.5, 250.0], [0.0, 220.0]], 1.5);
         }
         Who::Helen => {
-            let back = mirrored(&[[0.0, -142.0], [72.0, -130.0], [l.w + 30.0, -60.0], [l.w + 44.0, 20.0], [l.w + 54.0, 74.0], [l.w + 30.0, 108.0], [l.w * 0.6, 84.0], [0.0, 70.0]], 6);
+            let w = l.w;
+            let back = smooth(&[[-w - 30.0, -40.0], [-w - 44.0, 10.0], [-w - 30.0, 40.0], [-w - 50.0, 70.0], [-w - 18.0, 96.0], [-w * 0.5, 80.0], [0.0, 76.0], [w * 0.5, 84.0], [w + 22.0, 100.0], [w + 50.0, 66.0], [w + 32.0, 36.0], [w + 48.0, 4.0], [w + 30.0, -44.0], [w + 10.0, -110.0], [40.0, -140.0], [22.0, -158.0], [4.0, -142.0], [-40.0, -140.0], [-w - 12.0, -108.0]], true, 5);
             p.fill(&back, l.hair_shade);
             p.hatch(&back, [0.15, 0.13, 0.08, 0.7], 1.25, 5.0, 1.5);
             p.outline(&back, 3.0);
         }
-        Who::Miria => hair_short(p, l, -26.0, 0.0, 0.0),
-        _ => hair_short(p, l, 0.0, 0.0, 0.0),
+        _ => {
+            let w = l.w;
+            back_mass(p, l, &[[0.0, -140.0], [66.0, -128.0], [w + 24.0, -64.0], [w + 28.0, 4.0], [w + 24.0, 62.0], [w + 6.0, 76.0], [w * 0.45, 60.0], [0.0, 50.0]], 1.25);
+        }
     }
     suit(p, cloak, if who == Who::Miria { 1 } else { 2 });
     neck(p, l, 25.0);
@@ -582,14 +741,14 @@ fn draw_clare_like(p: &mut Pen, l: &Look, who: Who, talk: bool) {
     }
     nose(p, l);
     mouth(p, l, talk);
-    // Fringe: character-specific tip layouts, right to left.
-    let tips: Vec<P> = match who {
-        Who::Miria => vec![[74.0, 4.0], [52.0, -26.0], [30.0, -40.0], [8.0, -42.0], [-14.0, -30.0], [-40.0, -18.0], [-64.0, 14.0]],
-        Who::Helen => vec![[74.0, 30.0], [56.0, -14.0], [36.0, -32.0], [14.0, -36.0], [-8.0, -30.0], [-30.0, -38.0], [-52.0, -22.0], [-76.0, 30.0]],
-        Who::Deneve => vec![[72.0, 36.0], [54.0, -8.0], [34.0, -34.0], [12.0, -40.0], [-12.0, -28.0], [-34.0, -36.0], [-56.0, -10.0], [-74.0, 40.0]],
-        _ => vec![[72.0, 20.0], [54.0, -22.0], [34.0, -44.0], [14.0, -30.0], [-8.0, -46.0], [-30.0, -30.0], [-52.0, -38.0], [-74.0, 22.0]],
-    };
-    fringe(p, l, &tips, 22.0, 0.0, 14.0);
+    markings(p, l, who);
+    // Front hair by character.
+    match who {
+        Who::Miria => hair_miria(p, l),
+        Who::Helen => hair_helen(p, l),
+        Who::Deneve => hair_deneve(p, l),
+        _ => hair_clare(p, l),
+    }
 }
 
 fn draw_raki(p: &mut Pen, l: &Look, talk: bool) {
@@ -734,7 +893,7 @@ fn draw_yoma(p: &mut Pen, who: Who) {
         angry: 13.0,
         mouth_w: 30.0,
         mouth_y: 66.0,
-        smile: 0.0,
+        smile: 0.0, grin: false, lid: 0.0, cheek: 1.0, chin_w: 1.0,
     };
     if long {
         l = Look { w: 46.0, jaw: 0.6, chin: 150.0, eye_x: 22.0, eye_y: 14.0, eye_w: 22.0, eye_h: 9.0, mouth_w: 16.0, mouth_y: 112.0, angry: 10.0, ..l };

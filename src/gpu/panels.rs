@@ -41,7 +41,7 @@ impl Renderer {
             let y = 0.18 + row * 0.32;
             self.ink_plate(&mut rc, [x, y, 0.20, 0.28], w, h);
             let portrait = [x + 0.03, y + 0.02, 0.14, 0.18];
-            self.blit(&mut rc, self.tex(wr.portrait), portrait, [1.0; 4]);
+            self.blit(&mut rc, self.painted_portrait(wr.portrait), portrait, [1.0; 4]);
             self.tone_shade(&mut rc, portrait, 0.4, chrome::TONE_INK, w, h);
             self.steel_frame(&mut rc, portrait, w, h);
             self.text(&mut rc, wr.name, x + 0.02, y + 0.21, font::fit(wr.name, 0.012, CODEX_TEXT_W));

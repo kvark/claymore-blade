@@ -5,6 +5,9 @@ use super::*;
 use crate::dialog::SceneState;
 use crate::portrait_art::{self, Who};
 
+/// Prefix of the parked painted portrait textures (Codex).
+pub(super) const PAINTED_PREFIX: &str = "painted/";
+
 /// Story bust height as a fraction of the screen, and its width / height.
 const BUST_H: f32 = 0.62;
 const BUST_ASPECT: f32 = portrait_art::SCENE_W / portrait_art::SCENE_H;
@@ -48,6 +51,13 @@ pub(crate) fn bust_rect(w: f32, h: f32, scale: f32) -> [f32; 4] {
 }
 
 impl Renderer {
+    /// The painted portrait a unit shipped with, if it was parked when the
+    /// inked bust replaced it; otherwise whatever the portrait key holds now.
+    pub(super) fn painted_portrait(&self, rel: &str) -> gpu::TextureView {
+        let painted = format!("{PAINTED_PREFIX}{rel}");
+        self.images.get(&painted).map(|t| t.view).unwrap_or_else(|| self.tex(rel))
+    }
+
     /// Upload any portraits the background bake finished (call once per
     /// frame before render; cheap when nothing is pending).
     pub fn poll_portraits(&mut self, context: &gpu::Context) {
@@ -66,7 +76,16 @@ impl Renderer {
         for (key, w, h, px) in bake.poll() {
             let tex = super::util::upload_rgba(context, key, w, h, &px);
             if let Some(prev) = self.images.insert(key.into(), tex) {
-                self.portraits.retired.push((0, prev));
+                // The Codex keeps the painted portraits: park the replaced
+                // file texture under painted/<key> instead of dropping it.
+                if key.starts_with("art/") || key.starts_with("sprites/") {
+                    let painted = format!("{PAINTED_PREFIX}{key}");
+                    if let Some(old) = self.images.insert(painted, prev) {
+                        self.portraits.retired.push((0, old));
+                    }
+                } else {
+                    self.portraits.retired.push((0, prev));
+                }
             }
             if !key.starts_with("portrait/scene/") && self.portraits.hud_left > 0 {
                 self.portraits.hud_left -= 1;
