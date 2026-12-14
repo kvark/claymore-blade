@@ -78,13 +78,15 @@ impl Renderer {
         }
     }
 
-    /// Speaker bust (speaking mood, a slow breath) in front of the other
-    /// people on stage (idle, dimmed, behind). Drawn under the text plate.
+    /// Scene busts. Back pass (under the text plate): the other people on
+    /// stage, idle and dimmed. Front pass (over the plate, so the hair and
+    /// shoulders overlap its frame): the speaker, speaking mood, a slow breath.
     pub(super) fn draw_scene_busts(
         &self,
         rc: &mut impl gpu::traits::RenderPipelineEncoder<BufferPiece = gpu::BufferPiece>,
         scene: &SceneState,
         time: f32,
+        front_pass: bool,
         w: f32,
         h: f32,
     ) {
@@ -93,7 +95,7 @@ impl Renderer {
         let front = bust_rect(w, h, 1.0);
         let back = bust_rect(w, h, 0.8);
         let mut slot = 0.0;
-        for who in cast.iter().copied().filter(|x| Some(*x) != speaker) {
+        for who in cast.iter().copied().filter(|x| !front_pass && Some(*x) != speaker) {
             let Some(key) = who.scene_key(false) else { continue };
             if !self.images.contains_key(key) {
                 continue;
@@ -102,7 +104,7 @@ impl Renderer {
             self.blit(rc, self.tex(key), r, [0.5, 0.5, 0.56, 1.0]);
             slot += 1.0;
         }
-        if let Some(who) = speaker {
+        if let (true, Some(who)) = (front_pass, speaker) {
             if let Some(key) = who.scene_key(true).filter(|k| self.images.contains_key(*k)) {
                 let breath = 0.003 * (time * 2.2).sin();
                 self.blit(rc, self.tex(key), [front[0], front[1] + breath, front[2], front[3]], [1.0; 4]);

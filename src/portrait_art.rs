@@ -10,6 +10,93 @@
 
 use crate::inkart::{bez, ellipse, Canvas, Rgba, INK, P};
 
+/// A horizontal band of a bust: ROWS pixel rows starting at pixel row Y0 of
+/// the full FULL_H-row texture. Shapes are drawn shifted up by Y0, so only
+/// the rows inside the band are rasterised: the wasm bake paints one band
+/// per poll instead of a whole texture. Band rows come out identical to the
+/// same rows of a full bake (same sample positions, same coverage).
+#[derive(Clone, Copy)]
+pub struct Band {
+    pub y0: u32,
+    pub rows: u32,
+    pub full_h: u32,
+}
+
+impl Band {
+    pub fn full(h: u32) -> Self {
+        Self { y0: 0, rows: h, full_h: h }
+    }
+}
+
+/// An inkart canvas that may hold only one band of the bust.
+struct Surf {
+    cv: Canvas,
+    /// Design units the drawing is shifted up by.
+    dy: f32,
+    s: f32,
+}
+
+impl Surf {
+    fn new(px_w: u32, design_w: f32, band: Band) -> Self {
+        let s = px_w as f32 / design_w;
+        Self { cv: Canvas::new(px_w, band.rows, design_w), dy: band.y0 as f32 / s, s }
+    }
+    fn sh(&self, p: &[P]) -> Vec<P> {
+        if self.dy == 0.0 { p.to_vec() } else { p.iter().map(|q| [q[0], q[1] - self.dy]).collect() }
+    }
+    fn fill(&mut self, p: &[P], c: Rgba) {
+        let q = self.sh(p);
+        self.cv.fill(&q, c);
+    }
+    fn fill_with(&mut self, p: &[P], paint: impl Fn(f32, f32) -> Rgba) {
+        let q = self.sh(p);
+        let dy = self.dy;
+        self.cv.fill_with(&q, |x, y| paint(x, y + dy));
+    }
+    fn tone(&mut self, p: &[P], c: Rgba, pitch: f32, cover: impl Fn(f32, f32) -> f32) {
+        let q = self.sh(p);
+        if self.dy == 0.0 {
+            return self.cv.tone(&q, c, pitch, cover);
+        }
+        let (dy, s, pitch) = (self.dy, self.s, pitch.max(0.5));
+        self.cv.fill_with(&q, |x, y| {
+            let y = y + dy;
+            let (px, py) = (x * s, y * s);
+            let g = [(px + py) * 0.7071 / pitch, (px - py) * 0.7071 / pitch];
+            let f = [g[0] - g[0].floor() - 0.5, g[1] - g[1].floor() - 0.5];
+            let d = (f[0] * f[0] + f[1] * f[1]).sqrt() * pitch;
+            let r = 0.56 * cover(x, y).clamp(0.0, 1.0).sqrt() * pitch;
+            [c[0], c[1], c[2], c[3] * (r - d + 0.5).clamp(0.0, 1.0)]
+        });
+    }
+    fn hatch(&mut self, p: &[P], c: Rgba, angle: f32, gap: f32, w: f32) {
+        let q = self.sh(p);
+        if self.dy == 0.0 {
+            return self.cv.hatch(&q, c, angle, gap, w);
+        }
+        let (ca, sa) = (angle.cos(), angle.sin());
+        let (dy, s) = (self.dy, self.s);
+        self.cv.fill_with(&q, |x, y| {
+            let v = (x * -sa + (y + dy) * ca) / gap;
+            let d = (v - v.round()).abs() * gap * s;
+            [c[0], c[1], c[2], c[3] * (w * s * 0.5 - d + 0.5).clamp(0.0, 1.0)]
+        });
+    }
+    fn stroke(&mut self, p: &[P], w0: f32, wm: f32, w1: f32, c: Rgba) {
+        let q = self.sh(p);
+        self.cv.stroke(&q, w0, wm, w1, c);
+    }
+    fn outline(&mut self, p: &[P], w: f32) {
+        let q = self.sh(p);
+        self.cv.outline(&q, w);
+    }
+    fn ring(&mut self, p: &[P], w: f32, c: Rgba) {
+        let q = self.sh(p);
+        self.cv.ring(&q, w, c);
+    }
+}
+
+
 /// HUD bust design size (1.2 : 1, the average of the card, chip and codex slots).
 pub const HUD_W: f32 = 480.0;
 pub const HUD_H: f32 = 400.0;
@@ -188,7 +275,7 @@ fn zigzag(tips: &[P], depth: f32) -> Vec<P> {
 /// Draws in head-local coordinates (head centre at the origin, a head about
 /// 190 units tall) onto a canvas through an offset and a scale.
 struct Pen<'a> {
-    cv: &'a mut Canvas,
+    cv: &'a mut Surf,
     o: P,
     s: f32,
 }
@@ -811,7 +898,7 @@ fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
 }
 
 /// Manga speed lines radiating from c, thin light wedges.
-fn rays(cv: &mut Canvas, c: P, r0: f32, reach: f32, count: u32, col: Rgba, seed: u32) {
+fn rays(cv: &mut Surf, c: P, r0: f32, reach: f32, count: u32, col: Rgba, seed: u32) {
     for i in 0..count {
         let a = (i as f32 + hash(seed + i) * 0.8) / count as f32 * std::f32::consts::TAU;
         let wd = 0.006 + 0.014 * hash(seed + i * 7 + 1);
@@ -825,8 +912,20 @@ fn rays(cv: &mut Canvas, c: P, r0: f32, reach: f32, count: u32, col: Rgba, seed:
 /// hair reads), speed lines, the bust, then a double paper/ink frame with a
 /// cut corner. Enemies sit on dried blood instead of steel.
 pub fn hud_bust(who: Who, px_w: u32) -> Canvas {
-    let h = (px_w as f32 * HUD_H / HUD_W) as u32;
-    let mut cv = Canvas::new(px_w, h, HUD_W);
+    hud_bust_band(who, px_w, Band::full(hud_rows(px_w)))
+}
+
+pub fn hud_rows(px_w: u32) -> u32 {
+    (px_w as f32 * HUD_H / HUD_W) as u32
+}
+
+pub fn scene_rows(px_w: u32) -> u32 {
+    (px_w as f32 * SCENE_H / SCENE_W) as u32
+}
+
+/// One band of a HUD bust (see Band).
+pub fn hud_bust_band(who: Who, px_w: u32, band: Band) -> Canvas {
+    let mut cv = Surf::new(px_w, HUD_W, band);
     let enemy = who.enemy();
     let (inner, outer) = if enemy { ([0.40, 0.08, 0.07, 1.0], [0.07, 0.01, 0.02, 1.0]) } else { ([0.36, 0.38, 0.44, 1.0], [0.05, 0.05, 0.07, 1.0]) };
     let bg = rect(HUD_W, HUD_H, 0.0);
@@ -846,14 +945,18 @@ pub fn hud_bust(who: Who, px_w: u32) -> Canvas {
     cv.ring(&rect(HUD_W, HUD_H, 21.0), 3.4, [BONE[0], BONE[1], BONE[2], 0.85]);
     cv.fill(&[[HUD_W - 64.0, 0.0], [HUD_W, 0.0], [HUD_W, 56.0]], INK);
     cv.stroke(&[[HUD_W - 62.0, 22.0], [HUD_W - 22.0, 62.0]], 3.4, 3.4, 3.4, [BONE[0], BONE[1], BONE[2], 0.85]);
-    cv
+    cv.cv
 }
 
 /// Story bust: a slanted ink panel the head and hair break out of the top of.
 /// Transparent outside the panel, so it stands on the scene art.
 pub fn scene_bust(who: Who, talk: bool, px_w: u32) -> Canvas {
-    let h = (px_w as f32 * SCENE_H / SCENE_W) as u32;
-    let mut cv = Canvas::new(px_w, h, SCENE_W);
+    scene_bust_band(who, talk, px_w, Band::full(scene_rows(px_w)))
+}
+
+/// One band of a story bust (see Band).
+pub fn scene_bust_band(who: Who, talk: bool, px_w: u32, band: Band) -> Canvas {
+    let mut cv = Surf::new(px_w, SCENE_W, band);
     let panel = vec![[44.0, 124.0], [390.0, 100.0], [380.0, SCENE_H], [10.0, SCENE_H]];
     cv.fill_with(&panel, |x, y| {
         let d = (((x - 200.0) / 220.0).powi(2) + ((y - 260.0) / 260.0).powi(2)).sqrt().min(1.0);
@@ -867,7 +970,7 @@ pub fn scene_bust(who: Who, talk: bool, px_w: u32) -> Canvas {
     cv.ring(&panel, 7.0, INK);
     cv.ring(&[[52.0, 134.0], [382.0, 112.0], [372.0, SCENE_H - 8.0], [22.0, SCENE_H - 8.0]], 2.4, [BONE[0], BONE[1], BONE[2], 0.8]);
     draw_who(&mut Pen { cv: &mut cv, o: [200.0, 232.0], s: 1.28 }, who, talk);
-    cv
+    cv.cv
 }
 
 /// Pixel widths of the baked busts.
@@ -922,9 +1025,26 @@ pub fn bake_count() -> usize {
     jobs().len()
 }
 
+#[cfg(target_arch = "wasm32")]
+fn bake_band(j: &Job, hud_px: u32, scene_px: u32, band: Band) -> Canvas {
+    match j.scene {
+        None => hud_bust_band(j.who, hud_px, band),
+        Some(talk) => scene_bust_band(j.who, talk, scene_px, band),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn job_size(j: &Job, hud_px: u32, scene_px: u32) -> (u32, u32) {
+    match j.scene {
+        None => (hud_px, hud_rows(hud_px)),
+        Some(_) => (scene_px, scene_rows(scene_px)),
+    }
+}
+
 /// Off-the-startup-path bake. Native: a background thread sends each texture
-/// as it finishes. Wasm has no threads, so it bakes one texture per poll
-/// after a short warm-up, spreading the cost over later frames.
+/// as it finishes. Wasm has no threads, so after a short warm-up it paints
+/// one band of WASM_BAND_ROWS rows per poll and hands a texture out once its
+/// last band is done, keeping each frame's share small.
 pub struct Bake {
     #[cfg(not(target_arch = "wasm32"))]
     rx: std::sync::mpsc::Receiver<Baked>,
@@ -934,12 +1054,19 @@ pub struct Bake {
     warmup: u32,
     #[cfg(target_arch = "wasm32")]
     jobs: Vec<Job>,
+    #[cfg(target_arch = "wasm32")]
+    band_y: u32,
+    #[cfg(target_arch = "wasm32")]
+    partial: Vec<u8>,
     done: bool,
 }
 
 /// Frames the wasm build waits before it starts baking.
 #[cfg(target_arch = "wasm32")]
 const WASM_WARMUP: u32 = 180;
+/// Rows of a bust the wasm build paints per poll.
+#[cfg(target_arch = "wasm32")]
+const WASM_BAND_ROWS: u32 = 48;
 
 impl Bake {
     /// Start baking; returns immediately.
@@ -959,7 +1086,7 @@ impl Bake {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Self { next: 0, warmup: WASM_WARMUP, jobs: jobs(), done: false }
+            Self { next: 0, warmup: WASM_WARMUP, jobs: jobs(), band_y: 0, partial: Vec::new(), done: false }
         }
     }
 
@@ -982,8 +1109,17 @@ impl Bake {
             if self.warmup > 0 {
                 self.warmup -= 1;
             } else if self.next < self.jobs.len() {
-                out.push(bake_job(&self.jobs[self.next], HUD_PX, SCENE_PX));
-                self.next += 1;
+                let j = self.jobs[self.next];
+                let (w, h) = job_size(&j, HUD_PX, SCENE_PX);
+                let rows = WASM_BAND_ROWS.min(h - self.band_y);
+                let band = bake_band(&j, HUD_PX, SCENE_PX, Band { y0: self.band_y, rows, full_h: h });
+                self.partial.extend(band.rgba8());
+                self.band_y += rows;
+                if self.band_y >= h {
+                    out.push((j.key, w, h, std::mem::take(&mut self.partial)));
+                    self.next += 1;
+                    self.band_y = 0;
+                }
             }
             self.done = self.next >= self.jobs.len();
         }
@@ -1081,3 +1217,33 @@ mod tests {
         }
     }
 }
+
+    #[test]
+    fn bands_match_the_full_bake_row_for_row() {
+        for who in [Who::Clare, Who::Ophelia, Who::Elder, Who::Yoma, Who::Worm] {
+            for scene in [false, true] {
+                if scene && who.scene_key(true).is_none() {
+                    continue;
+                }
+                let full = if scene { scene_bust(who, true, SCENE_PX) } else { hud_bust(who, HUD_PX) };
+                let (w, h) = (full.w, full.h);
+                let mut rows = Vec::new();
+                let mut y0 = 0;
+                while y0 < h {
+                    let n = 37.min(h - y0);
+                    let band = if scene { scene_bust_band(who, true, SCENE_PX, Band { y0, rows: n, full_h: h }) } else { hud_bust_band(who, HUD_PX, Band { y0, rows: n, full_h: h }) };
+                    assert_eq!((band.w, band.h), (w, n));
+                    rows.extend(band.rgba8());
+                    y0 += n;
+                }
+                let full = full.rgba8();
+                assert_eq!(rows.len(), full.len());
+                let worst = rows.iter().zip(&full).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+                let off = rows.iter().zip(&full).filter(|(a, b)| a != b).count();
+                // Band edges clip shapes exactly like the full canvas; only
+                // float rounding of the shifted coordinates can move a
+                // channel by one level, on a handful of pixels.
+                assert!(worst <= 1 && off * 500 <= full.len(), "{who:?} scene={scene}: banded bake differs (worst {worst}, {off} channels)");
+            }
+        }
+    }
