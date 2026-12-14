@@ -245,13 +245,15 @@ impl Builder {
     /// reads at every camera yaw.
     fn spray(&mut self, root: [f32; 3], a: f32, len: f32, w: f32, seed: u32) {
         let (ca, sa) = (a.cos(), a.sin());
-        let seg = 4;
+        let seg = 3;
         let droop = 0.06 + 0.08 * h(seed);
         let spine = |t: f32| {
             let r = len * t;
             [root[0] + r * ca, root[1] - 0.12 * t - droop * t * t, root[2] + r * sa]
         };
-        let half = |t: f32| w * (0.35 + 1.4 * t) * (1.0 - t).powf(0.7);
+        // Broad all the way out and blunt at the tip (the old profile
+        // tapered to a hair, which read as a bare pole in the mist).
+        let half = |t: f32| w * (0.5 + 1.0 * t * (1.0 - 0.55 * t));
         // Side vector in the ground plane, across the spray.
         let side = [-sa, 0.0, ca];
         let mut prev: Option<([f32; 3], [f32; 3])> = None;
@@ -430,9 +432,9 @@ fn canopy(b: &mut Builder) {
         }
         // A second, shorter ring between the lower whorls fills the gaps.
         if w < 2 {
-            for j in 0..per {
+            for j in 0..5u32 {
                 let i = 100 + w * 7 + j;
-                let a = (j as f32 + 0.5 * ((w + 1) % 2) as f32) / per as f32 * std::f32::consts::TAU + 0.3 * h(700 + i);
+                let a = (j as f32 + 0.5 * ((w + 1) % 2) as f32) / 5.0 * std::f32::consts::TAU + 0.3 * h(700 + i);
                 let len = (1.05 - 0.5 * k) * (0.85 + 0.3 * h(720 + i));
                 b.spray([0.03 + 0.04 * a.cos(), y0 + 0.28, 0.02 + 0.04 * a.sin()], a, len, 0.22 - 0.06 * k, 740 + i);
             }
@@ -539,9 +541,28 @@ pub struct Placed {
     pub hash: f32,
 }
 
+/// Ruins cluster layouts on a 3x3 hex block (row-major, 'W' wall, 'A' arch,
+/// 'C' column, 'S' statue, 'R' rubble, 'K' rock, '.' empty): a roofless hall,
+/// a statue court and a fallen colonnade, so the carved stone stands in
+/// groups with open ground between them (Tactics Ogre ruins) instead of
+/// single props scattered at random.
+const RUIN_CLUSTERS: [&str; 3] = ["RC.CWA.RK", "C.CRSRW.R", "CCR.RCA.."];
+
+fn cluster_prop(c: u8) -> Option<Prop> {
+    Some(match c {
+        b'W' => Prop::Wall,
+        b'A' => Prop::Arch,
+        b'C' => Prop::Column,
+        b'S' => Prop::Statue,
+        b'R' => Prop::Rubble,
+        b'K' => Prop::Rock,
+        _ => return None,
+    })
+}
+
 /// Props on hashed lattice cells outside a two-hex apron around the board,
-/// out to `NEST_RING` (same footprint as the old nest rocks). A tree places
-/// its trunk and canopy on the same cell.
+/// out to the nest ring (same footprint as the old nest rocks). A tree
+/// places its trunk and canopy on the same cell. Ruins place whole clusters.
 pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
     let ring = crate::iso::NEST_RING as i32;
     let mut out = Vec::new();
@@ -554,15 +575,42 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
             let roll = h(id);
             let pick = h(id + 17);
             let hash = h(id + 33);
-            let density = match biome {
-                Biome::Forest => 0.42,
-                Biome::Ruins => 0.28,
-                Biome::Snow => 0.28,
-            };
+            let hex = Axial::new(q, r);
+            if biome == Biome::Ruins {
+                let (bq, br) = (q.div_euclid(3), r.div_euclid(3));
+                let (lq, lr) = (q.rem_euclid(3), r.rem_euclid(3));
+                let bid = ((bq + 64) as u32) * 7919 + (br + 64) as u32 * 104_729 + 5;
+                let hb = h(bid);
+                let cell = (lr * 3 + lq) as usize;
+                let prop = if hb < 0.45 {
+                    let kind = ((hb / 0.45) * RUIN_CLUSTERS.len() as f32) as usize;
+                    cluster_prop(RUIN_CLUSTERS[kind.min(RUIN_CLUSTERS.len() - 1)].as_bytes()[cell])
+                } else if cell == 4 && h(bid + 9) < 0.5 {
+                    Some(if h(bid + 11) < 0.6 { Prop::Rubble } else { Prop::Rock })
+                } else {
+                    None
+                };
+                if let Some(prop) = prop {
+                    // Walls, arches and columns of a cluster share its yaw,
+                    // so the group reads as one built thing.
+                    let aligned = matches!(prop, Prop::Wall | Prop::Arch | Prop::Column);
+                    let hash = if aligned { h(bid + 3) } else { hash };
+                    out.push(Placed { hex, prop, hash });
+                }
+                continue;
+            }
+            let density = if biome == Biome::Forest { 0.42 } else { 0.28 };
+            // Forest edge: a few extra tall trunks, some bare, in the mist.
+            if biome == Biome::Forest && roll > density && roll <= density + 0.07 {
+                out.push(Placed { hex, prop: Prop::Trunk, hash });
+                if pick < 0.4 {
+                    out.push(Placed { hex, prop: Prop::Canopy, hash });
+                }
+                continue;
+            }
             if roll > density {
                 continue;
             }
-            let hex = Axial::new(q, r);
             let push = |out: &mut Vec<Placed>, prop| out.push(Placed { hex, prop, hash });
             match biome {
                 Biome::Forest => {
@@ -575,29 +623,7 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
                         push(&mut out, Prop::Rock);
                     }
                 }
-                Biome::Ruins => {
-                    push(
-                        &mut out,
-                        match (pick * 8.0) as u32 {
-                            0 | 1 => Prop::Column,
-                            2 => Prop::Arch,
-                            3 => Prop::Wall,
-                            4 | 5 => Prop::Rubble,
-                            6 => Prop::Statue,
-                            _ => {
-                                if hash < 0.5 {
-                                    Prop::Trunk
-                                } else {
-                                    Prop::Rock
-                                }
-                            }
-                        },
-                    );
-                    // Fallen masonry scattered beside the standing stones.
-                    if h(id + 51) < 0.2 {
-                        out.push(Placed { hex, prop: Prop::Rubble, hash: h(id + 52) });
-                    }
-                }
+                Biome::Ruins => {}
                 Biome::Snow => push(
                     &mut out,
                     if pick < 0.55 {
@@ -690,6 +716,37 @@ mod tests {
         for p in PROPS {
             assert!(!p.low().tall());
         }
+    }
+
+    #[test]
+    fn ruins_stand_in_clusters() {
+        let (mut heavy_n, mut grouped_n) = (0, 0);
+        let mut seen = [false; 3];
+        for e in crate::catalog::ENCOUNTERS.iter() {
+            let props = layout(e.cols, e.rows, Biome::Ruins);
+            for a in props.iter().filter(|p| matches!(p.prop, Prop::Wall | Prop::Arch | Prop::Statue)) {
+                heavy_n += 1;
+                let near = props.iter().filter(|b| b.hex != a.hex && hex_distance(a.hex, b.hex) <= 2).count();
+                if near >= 3 {
+                    grouped_n += 1;
+                }
+                match a.prop {
+                    Prop::Wall => seen[0] = true,
+                    Prop::Arch => seen[1] = true,
+                    _ => seen[2] = true,
+                }
+            }
+        }
+        assert!(seen.iter().all(|s| *s), "walls, arches and statues all appear");
+        assert!(grouped_n * 10 >= heavy_n * 8, "{grouped_n}/{heavy_n} heavy props grouped");
+    }
+
+    #[test]
+    fn fir_boughs_stay_light() {
+        let k = kit();
+        let (_, n) = k.ranges[Prop::Canopy.index()];
+        // Three-segment sprays: well under the old four-segment crown.
+        assert!(n > 900 && n < 1800, "canopy {n}");
     }
 
     #[test]
