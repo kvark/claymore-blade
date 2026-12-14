@@ -176,10 +176,13 @@ pub struct Game {
     pub enemy_phase_beats: u32,
     /// Claw-windup cut-in (speed lines + camera push-in), presentation only.
     pub cutin: Option<CutIn>,
-    /// cutin.start of the claw cut-in whose art panel was cleared early
-    /// (Clare acted, or a new cut-in or crit started). Presentation only;
-    /// the cut-in's camera, streaks and timing are untouched.
-    pub claw_panel_cleared: Option<f32>,
+    /// The current claw cut-in's art panel was cleared early (Clare acted,
+    /// or a new cut-in or crit started). Keyed to the claw cut-in itself,
+    /// not its `start`: `rearm_cutin` recomputes `start` when the same yoma
+    /// re-arms, which made a start-keyed clear stop matching. Reset when a
+    /// genuinely new claw cut-in arms. Presentation only; the cut-in's
+    /// camera, streaks and timing are untouched.
+    pub claw_panel_cleared: bool,
     /// A crit splash was on screen last tick (edge detection).
     splash_seen: bool,
     /// Screen the ink wipe last revealed; a different mode starts a new wipe.
@@ -220,7 +223,7 @@ impl Game {
             enemy_beat_at: None,
             enemy_phase_beats: 0,
             cutin: None,
-            claw_panel_cleared: None,
+            claw_panel_cleared: false,
             splash_seen: false,
             shown_mode: Mode::Title,
         }
@@ -233,7 +236,7 @@ impl Game {
         self.enemy_beat_at = None;
         self.enemy_phase_beats = 0;
         self.cutin = None;
-        self.claw_panel_cleared = None;
+        self.claw_panel_cleared = false;
         self.splash_seen = false;
     }
 
@@ -243,7 +246,7 @@ impl Game {
     pub(crate) fn clear_claw_panel(&mut self) {
         if let Some(c) = self.cutin.as_ref() {
             if c.kind == beats::CutInKind::Claw {
-                self.claw_panel_cleared = Some(c.start);
+                self.claw_panel_cleared = true;
             }
         }
     }
@@ -251,7 +254,7 @@ impl Game {
     /// True while the claw art panel of the current cut-in is cleared.
     pub fn claw_panel_hidden(&self) -> bool {
         match (self.cutin.as_ref(), self.claw_panel_cleared) {
-            (Some(c), Some(start)) => c.kind == beats::CutInKind::Claw && c.start == start,
+            (Some(c), true) => c.kind == beats::CutInKind::Claw,
             _ => false,
         }
     }
@@ -415,9 +418,6 @@ impl Game {
         }
         if let Some(tell) = self.enemy_tell.as_mut() {
             tell.resolve_at -= skip;
-        }
-        if let Some(start) = self.claw_panel_cleared.as_mut() {
-            *start -= skip;
         }
         if let Some(cut) = self.cutin.as_mut() {
             cut.start -= skip;

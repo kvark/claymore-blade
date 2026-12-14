@@ -231,6 +231,17 @@ impl Game {
             resolve_at: self.fx.time + beats::ENEMY_WINDUP,
         });
         self.enemy_beat_at = None;
+        // The same yoma re-arming while its claw cut-in is still on screen
+        // continues that cut-in (rearm_cutin carries it), so an early clear
+        // stays in force. Any other claw arms a new cut-in and shows its panel.
+        let continues = self.cutin.as_ref().is_some_and(|c| {
+            c.kind == beats::CutInKind::Claw
+                && c.unit_id == strike.unit_id
+                && c.strength(self.fx.time) > 0.0
+        });
+        if !continues {
+            self.claw_panel_cleared = false;
+        }
         self.cutin = Some(beats::rearm_cutin(
             self.cutin.as_ref(),
             &strike.unit_id,
@@ -1374,16 +1385,20 @@ mod tests {
         game.clear_claw_panel();
         assert!(game.claw_panel_hidden());
         let yoma = game.enemy_tell.as_ref().unwrap().unit_id.clone();
-        game.fx.time += 0.05;
-        game.cutin = Some(beats::rearm_cutin(None, &yoma, game.fx.time + 1.0, beats::ENEMY_WINDUP));
+        // Let the cleared claw finish, then the same yoma arms its next claw for real.
+        let end = game.cutin.as_ref().unwrap().end();
+        while game.fx.time < end + 0.05 {
+            game.tick(1.0 / 60.0);
+        }
+        game.enemy_tell = None;
+        game.arm_enemy_tell(IntendedStrike { unit_id: yoma.clone(), skill_id: "claw".into(), hex: Axial::new(3, 3) });
         assert!(!game.claw_panel_hidden(), "a new claw cut-in shows its panel");
 
         // A new FLASH cut-in clears the claw panel that was on screen.
         let mut game = waiting_for_yoma(true);
-        let start = game.cutin.as_ref().unwrap().start;
         game.arm_flash_cutin(&PlayerAction::Skill { id: "flash".into(), hex: Axial::new(5, 3) }, Some("raki".into()));
         assert_eq!(game.cutin.as_ref().map(|c| c.kind), Some(beats::CutInKind::Flash));
-        assert_eq!(game.claw_panel_cleared, Some(start), "FLASH start clears the claw panel");
+        assert!(game.claw_panel_cleared, "FLASH start clears the claw panel");
 
         // Clare acts (WAIT is a player action): panel clears.
         let mut game = adjacent_yoma(true);
@@ -1396,5 +1411,80 @@ mod tests {
         } else {
             panic!("input not open");
         }
+    }
+
+    #[test]
+    fn claw_panel_stays_cleared_through_rearms_on_the_real_paburo_timeline() {
+        // Real Paburo save, real enemy pacing: ticks only, no hand-set splash or cut-in.
+        let raw = include_str!("testdata/a9841f1-paburo-raki-combat.json");
+        let p = crate::game::save::parse_save(raw).unwrap();
+        let mut game = Game::new();
+        game.world = p.world;
+        game.combat = p.combat;
+        game.reset_enemy_pacing();
+        game.mode = Mode::Combat;
+        let dt = 1.0 / 60.0;
+        let live = |g: &Game| g.cutin.as_ref().is_some_and(|c| c.kind == beats::CutInKind::Claw && c.strength(g.fx.time) > 0.5);
+        let advance = |g: &mut Game| {
+            if g.combat_input_open() {
+                g.combat_act(PlayerAction::Wait);
+            }
+            g.tick(dt);
+        };
+        let mut rearms_total = 0;
+        while !live(&game) {
+            advance(&mut game);
+            assert!(game.fx.time < 30.0, "a claw cut-in arms");
+        }
+        for _ in 0..12 {
+            advance(&mut game);
+        }
+        assert!(live(&game));
+        assert!(!game.claw_panel_hidden());
+        // Clare's crit starts: the crit splash (deferred to the strike frame
+        // when a strike gate is open), picked up by the tick's rising edge.
+        game.fx.emit_outcome(0.5, 0.5, "solid", 9);
+        let mut guard = 0;
+        while game.fx.splash.is_none() && guard < 120 {
+            advance(&mut game);
+            guard += 1;
+        }
+        assert!(game.fx.splash.is_some(), "crit splash appears");
+        advance(&mut game);
+        assert!(game.claw_panel_hidden(), "panel cleared on the crit");
+        // The same yoma re-arms its claw through the real arming path while
+        // the cut-in is still on screen: rearm_cutin recomputes `start`.
+        let before = game.cutin.clone().unwrap();
+        let hex = game.enemy_tell.as_ref().map(|t| t.hex).unwrap_or(Axial::new(3, 3));
+        game.arm_enemy_tell(IntendedStrike { unit_id: before.unit_id.clone(), skill_id: "claw".into(), hex });
+        let after = game.cutin.clone().unwrap();
+        assert_eq!(after.unit_id, before.unit_id);
+        assert!(after.start != before.start || after.strike_at != before.strike_at, "rearm changes the cut-in timing");
+        rearms_total += 1;
+        assert!(game.claw_panel_hidden(), "cleared claw panel stays hidden after the same yoma re-arms");
+        for _ in 0..20 {
+            game.tick(dt);
+            if let Some(c) = game.cutin.as_ref() {
+                if c.kind == beats::CutInKind::Claw && c.strength(game.fx.time) > 0.01 {
+                    assert!(game.claw_panel_hidden(), "stays hidden while the re-armed claw plays");
+                }
+            }
+        }
+        let _ = rearms_total;
+        // Once that claw cut-in is gone, the next claw shows its panel.
+        let mut waited = 0;
+        while game.cutin.as_ref().is_some_and(|c| c.kind == beats::CutInKind::Claw) && waited < 900 {
+            game.tick(dt);
+            waited += 1;
+        }
+        while !live(&game) && waited < 1800 {
+            if game.combat_input_open() {
+                game.combat_act(PlayerAction::Wait);
+            }
+            game.tick(dt);
+            waited += 1;
+        }
+        assert!(live(&game), "a later claw cut-in arms");
+        assert!(!game.claw_panel_hidden(), "a new claw cut-in shows its panel");
     }
 }
