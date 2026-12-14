@@ -245,7 +245,7 @@ impl App {
     fn redraw(&mut self) {
         // Inked portraits bake in the background; upload whatever finished.
         if let (Some(context), Some(renderer)) = (self.context.as_ref(), self.renderer.as_mut()) {
-            renderer.poll_portraits(context);
+            renderer.poll_portraits(context, self.game.mode == crate::game::Mode::Codex);
         }
         self.game.tick(1.0 / 60.0);
         let (Some(context), Some(surface), Some(renderer), Some(encoder)) = (
