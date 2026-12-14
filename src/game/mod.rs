@@ -254,7 +254,9 @@ impl Game {
     /// True while the claw art panel of the current cut-in is cleared.
     pub fn claw_panel_hidden(&self) -> bool {
         match (self.cutin.as_ref(), self.claw_panel_cleared) {
-            (Some(c), true) => c.kind == beats::CutInKind::Claw,
+            (Some(c), cleared) => {
+                c.kind == beats::CutInKind::Claw && (cleared || self.fx.splash.is_some())
+            }
             _ => false,
         }
     }

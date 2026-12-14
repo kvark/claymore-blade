@@ -239,7 +239,7 @@ impl Game {
                 && c.unit_id == strike.unit_id
                 && c.strength(self.fx.time) > 0.0
         });
-        if !continues {
+        if !continues && self.fx.splash.is_none() {
             self.claw_panel_cleared = false;
         }
         self.cutin = Some(beats::rearm_cutin(
