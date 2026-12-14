@@ -39,7 +39,12 @@ pub fn load_rgba(rel: &str) -> Result<(u32, u32, Vec<u8>), String> {
         return Ok((2, 2, [10, 8, 9, 255].repeat(4)));
     }
     let bytes = read_bytes(rel)?;
-    let img = image::load_from_memory(&bytes).map_err(|e| format!("{rel}: {e}"))?;
+    decode_rgba(rel, &bytes)
+}
+
+/// Decode an image file's bytes the way load_rgba does.
+pub fn decode_rgba(rel: &str, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("{rel}: {e}"))?;
     let max = if rel.ends_with(".png") { 256 } else { 1024 };
     let img = if img.width() > max || img.height() > max {
         img.resize(max, max, image::imageops::FilterType::Triangle)

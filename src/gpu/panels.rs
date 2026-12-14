@@ -76,8 +76,10 @@ impl Renderer {
                     let u = chrome::caption_plate(line.speaker, 0.12, 0.28, g);
                     self.rect(&mut rc, [0.12, 0.28 + 0.016 + 0.010, u[2] + 0.010, 2.0 / h], chrome::BLOOD_INK);
                 }
-                // wrap-ish: single line may be long; draw once
-                let g = chrome::plate_text_h(line.text, 0.014, chrome::SCENE_PLATE, 0.12);
+                // wrap-ish: single line may be long; draw once. The width is
+                // reserved so the speaker bust never covers the line.
+                let (_, text_max) = super::portrait_art::scene_layout(Some(line), w, h);
+                let g = font::fit(line.text, chrome::plate_text_h(line.text, 0.014, chrome::SCENE_PLATE, 0.12), text_max);
                 self.text_tint(&mut rc, line.text, 0.12, 0.38, g, chrome::ASH_BODY);
                 let step = format!("{}/{}", scene.step + 1, scene.lines().len());
                 self.text_tint(&mut rc, &step, 0.12, 0.52, 0.011, chrome::ASH_BODY);

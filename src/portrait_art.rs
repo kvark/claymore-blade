@@ -158,23 +158,22 @@ impl Who {
 
     /// Story-panel bust key; speaking picks the open-mouth mood.
     pub fn scene_key(self, speaking: bool) -> Option<&'static str> {
-        Some(match (self, speaking) {
-            (Who::Clare, false) => "portrait/scene/clare",
-            (Who::Clare, true) => "portrait/scene/clare-talk",
-            (Who::Miria, false) => "portrait/scene/miria",
-            (Who::Miria, true) => "portrait/scene/miria-talk",
-            (Who::Helen, false) => "portrait/scene/helen",
-            (Who::Helen, true) => "portrait/scene/helen-talk",
-            (Who::Deneve, false) => "portrait/scene/deneve",
-            (Who::Deneve, true) => "portrait/scene/deneve-talk",
-            (Who::Raki, false) => "portrait/scene/raki",
-            (Who::Raki, true) => "portrait/scene/raki-talk",
-            (Who::Ophelia, false) => "portrait/scene/ophelia",
-            (Who::Ophelia, true) => "portrait/scene/ophelia-talk",
-            (Who::Elder, false) => "portrait/scene/elder",
-            (Who::Elder, true) => "portrait/scene/elder-talk",
+        self.scene_mouth_key(if speaking { Mouth::Open } else { Mouth::Closed })
+    }
+
+    /// Story-panel bust key for one pre-baked mouth frame.
+    pub fn scene_mouth_key(self, mouth: Mouth) -> Option<&'static str> {
+        let keys: [&'static str; 3] = match self {
+            Who::Clare => ["portrait/scene/clare", "portrait/scene/clare-half", "portrait/scene/clare-talk"],
+            Who::Miria => ["portrait/scene/miria", "portrait/scene/miria-half", "portrait/scene/miria-talk"],
+            Who::Helen => ["portrait/scene/helen", "portrait/scene/helen-half", "portrait/scene/helen-talk"],
+            Who::Deneve => ["portrait/scene/deneve", "portrait/scene/deneve-half", "portrait/scene/deneve-talk"],
+            Who::Raki => ["portrait/scene/raki", "portrait/scene/raki-half", "portrait/scene/raki-talk"],
+            Who::Ophelia => ["portrait/scene/ophelia", "portrait/scene/ophelia-half", "portrait/scene/ophelia-talk"],
+            Who::Elder => ["portrait/scene/elder", "portrait/scene/elder-half", "portrait/scene/elder-talk"],
             _ => return None,
-        })
+        };
+        Some(keys[mouth as usize])
     }
 
     /// Dialog speaker label -> character (narration such as ASH has none).
@@ -342,14 +341,45 @@ struct Look {
     mouth_w: f32,
     mouth_y: f32,
     smile: f32,
-    /// Grin: idle mouth shows teeth (Helen).
-    grin: bool,
     /// How far the upper lid drops over the iris, 0..1 (narrow, cool eyes).
     lid: f32,
     /// Cheek width factor (1 = the template; > 1 fuller, < 1 gaunt).
     cheek: f32,
     /// Chin width factor (1 = pointed anime chin; > 1 blunt).
     chin_w: f32,
+    /// Brow stroke weight (1 = the template; > 1 heavy).
+    brow_w: f32,
+    /// Per-character mouth drawing.
+    mouth: MouthKind,
+    /// Mouth shifted sideways (a crooked smirk), head units.
+    mouth_dx: f32,
+}
+
+/// Closed-mouth drawings that tell the four Claymores apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MouthKind {
+    /// The shared template: a plain lip line (Raki, Ophelia, Elder).
+    Plain,
+    /// Clare: a straight, firmly set line with level corners.
+    Set,
+    /// Miria: a small closed mouth with a faint, cool smile.
+    Faint,
+    /// Helen: an open grin showing teeth.
+    Grin,
+    /// Deneve: a tight line, corners pulled down, slightly crooked.
+    Tight,
+}
+
+/// How far a speaking mouth is open: pre-baked frames, never rebaked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mouth {
+    Closed = 0,
+    Half = 1,
+    Open = 2,
+}
+
+impl Mouth {
+    pub const ALL: [Mouth; 3] = [Mouth::Closed, Mouth::Half, Mouth::Open];
 }
 
 const SKIN: Rgba = [0.96, 0.89, 0.83, 1.0];
@@ -374,23 +404,25 @@ fn look(who: Who) -> Look {
         mouth_w: 13.0,
         mouth_y: 62.0,
         smile: -1.0,
-        grin: false,
         lid: 0.0,
         cheek: 1.0,
         chin_w: 1.0,
+        brow_w: 1.0,
+        mouth: MouthKind::Plain,
+        mouth_dx: 0.0,
     };
     match who {
         // Stern, oval face, level heavy brows, a straight set mouth.
-        Who::Clare => Look { angry: 7.0, eye_h: 14.0, lid: 0.12, smile: -1.5, ..base },
+        Who::Clare => Look { angry: 0.0, eye_h: 14.0, eye_w: 26.0, lift: 2.0, lid: 0.18, smile: 0.0, brow: 23.0, brow_w: 1.7, mouth: MouthKind::Set, mouth_w: 14.0, ..base },
         // Cool and composed: long oval face, narrow eyes under a low lid,
         // thin level brows, a small calm mouth.
-        Who::Miria => Look { hair: [0.96, 0.93, 0.80, 1.0], w: 59.0, jaw: 0.66, chin: 104.0, cheek: 0.96, eye_h: 9.5, eye_w: 29.0, lift: 1.0, angry: 0.5, brow: 21.0, lid: 0.42, smile: 0.5, mouth_w: 10.0, ..base },
+        Who::Miria => Look { hair: [0.96, 0.93, 0.80, 1.0], w: 59.0, jaw: 0.66, chin: 104.0, cheek: 0.96, eye_h: 8.5, eye_w: 31.0, lift: 2.0, angry: 1.5, brow: 20.0, brow_w: 0.7, lid: 0.5, smile: 0.5, mouth_w: 9.0, mouth: MouthKind::Faint, ..base },
         // Grinning and cocky: wider, rounder face with full cheeks, big open
         // eyes, brows raised and arched, a wide grin.
-        Who::Helen => Look { hair: [0.93, 0.84, 0.60, 1.0], hair_shade: [0.62, 0.53, 0.34, 1.0], w: 71.0, jaw: 0.92, chin: 93.0, cheek: 1.06, chin_w: 1.5, eye_h: 19.0, eye_w: 29.0, lift: 2.0, angry: -5.0, brow: 31.0, mouth_w: 22.0, mouth_y: 62.0, smile: 8.0, grin: true, ..base },
+        Who::Helen => Look { hair: [0.93, 0.84, 0.60, 1.0], hair_shade: [0.62, 0.53, 0.34, 1.0], w: 71.0, jaw: 0.92, chin: 93.0, cheek: 1.06, chin_w: 1.5, eye_h: 21.0, eye_w: 28.0, lift: 0.0, angry: -7.0, brow: 33.0, brow_w: 0.9, mouth_w: 22.0, mouth_y: 62.0, smile: 8.0, mouth: MouthKind::Grin, ..base },
         // Stern and sharp: long angular face, high cheekbones, a square jaw
         // and blunt chin, narrow hard eyes, heavy brows angled down.
-        Who::Deneve => Look { hair: [0.88, 0.84, 0.64, 1.0], hair_shade: [0.56, 0.52, 0.38, 1.0], w: 62.0, jaw: 0.92, chin: 106.0, cheek: 1.0, chin_w: 2.2, eye_h: 11.0, eye_w: 28.0, lift: -1.0, angry: 10.0, brow: 21.0, lid: 0.25, mouth_w: 14.0, mouth_y: 66.0, smile: -3.0, ..base },
+        Who::Deneve => Look { hair: [0.88, 0.84, 0.64, 1.0], hair_shade: [0.56, 0.52, 0.38, 1.0], w: 62.0, jaw: 0.92, chin: 106.0, cheek: 1.0, chin_w: 2.2, eye_h: 11.0, eye_w: 29.0, lift: -8.0, angry: 11.0, brow: 20.0, brow_w: 1.45, lid: 0.22, mouth_w: 14.0, mouth_y: 66.0, smile: -3.0, mouth: MouthKind::Tight, mouth_dx: 2.0, ..base },
         Who::Raki => Look { skin: [0.90, 0.78, 0.66, 1.0], hair: [0.12, 0.09, 0.08, 1.0], hair_shade: [0.04, 0.03, 0.03, 1.0], iris: [0.42, 0.26, 0.14, 1.0], w: 66.0, jaw: 0.9, chin: 92.0, eye_x: 29.0, eye_y: 14.0, eye_w: 28.0, eye_h: 19.0, lift: 0.0, brow: 30.0, angry: -2.0, mouth_w: 11.0, mouth_y: 62.0, smile: -2.0, ..base },
         Who::Ophelia => Look { skin: [0.97, 0.90, 0.88, 1.0], hair: [0.10, 0.07, 0.12, 1.0], hair_shade: [0.02, 0.01, 0.03, 1.0], iris: [0.95, 0.74, 0.22, 1.0], lip: [0.45, 0.07, 0.12, 1.0], w: 62.0, jaw: 0.66, chin: 100.0, eye_h: 14.0, lift: 6.0, angry: 2.0, mouth_w: 15.0, smile: 6.0, ..base },
         Who::Elder => Look { skin: [0.86, 0.74, 0.62, 1.0], hair: [0.88, 0.86, 0.80, 1.0], hair_shade: [0.50, 0.48, 0.44, 1.0], iris: [0.30, 0.22, 0.16, 1.0], lip: [0.5, 0.32, 0.28, 1.0], w: 64.0, jaw: 0.85, chin: 94.0, eye_h: 9.0, eye_w: 24.0, lift: -1.0, angry: -3.0, brow: 22.0, mouth_y: 66.0, ..base },
@@ -440,16 +472,30 @@ fn neck(p: &mut Pen, l: &Look, half_w: f32) {
 fn eye(p: &mut Pen, l: &Look, sgn: f32, mood: f32, iris: Rgba, slit: bool) {
     let (cx, cy) = (sgn * l.eye_x, l.eye_y);
     let (hw, eh) = (l.eye_w * 0.5, l.eye_h);
-    let inner = [cx - sgn * hw, cy + 2.0];
+    let round = l.mouth == MouthKind::Grin;
+    let sharp = l.mouth == MouthKind::Tight;
+    // Round eyes sit a touch lower at the inner corner; sharp eyes pinch
+    // the outer corner to a point.
+    let inner = [cx - sgn * hw, cy + if round { 0.0 } else { 2.0 }];
     let outer = [cx + sgn * hw, cy - l.lift];
     let drop = l.lid * eh;
-    let upper = [inner, [cx - sgn * hw * 0.35, cy - eh * 0.95 + drop], [cx + sgn * hw * 0.3, cy - eh * 1.05 + drop], outer];
-    let lower = [outer, [cx + sgn * hw * 0.2, cy + eh * 0.5], [cx - sgn * hw * 0.4, cy + eh * 0.5], inner];
+    let upper = if round {
+        [inner, [cx - sgn * hw * 0.75, cy - eh * 1.0 + drop], [cx + sgn * hw * 0.75, cy - eh * 1.0 + drop], outer]
+    } else {
+        [inner, [cx - sgn * hw * 0.35, cy - eh * 0.95 + drop], [cx + sgn * hw * 0.3, cy - eh * 1.05 + drop], outer]
+    };
+    let lower = if round {
+        [outer, [cx + sgn * hw * 0.75, cy + eh * 0.95], [cx - sgn * hw * 0.75, cy + eh * 0.95], inner]
+    } else if sharp {
+        [outer, [cx + sgn * hw * 0.45, cy + eh * 0.22 - l.lift * 0.45], [cx - sgn * hw * 0.4, cy + eh * 0.5], inner]
+    } else {
+        [outer, [cx + sgn * hw * 0.2, cy + eh * 0.5], [cx - sgn * hw * 0.4, cy + eh * 0.5], inner]
+    };
     let mut white = bez(&[upper[0], upper[1], upper[2], upper[3]], 10);
     white.extend(bez(&[lower[0], lower[1], lower[2], lower[3]], 8));
     p.fill(&white, BONE);
     let ix = cx + sgn * hw * 0.05;
-    let ir = ellipse([ix, cy - 1.0], hw * 0.52, eh * 0.9, 0.0);
+    let ir = ellipse([ix, cy - 1.0], hw * if round { 0.62 } else { 0.52 }, eh * if round { 0.95 } else { 0.9 }, 0.0);
     let dark = [iris[0] * 0.45, iris[1] * 0.45, iris[2] * 0.5, 1.0];
     p.fill_with(&ir, move |_, y| {
         let t = ((y - (cy - eh)) / (eh * 1.8)).clamp(0.0, 1.0);
@@ -461,7 +507,7 @@ fn eye(p: &mut Pen, l: &Look, sgn: f32, mood: f32, iris: Rgba, slit: bool) {
         p.fill(&ellipse([ix, cy - 0.5], hw * 0.2, eh * 0.45, 0.0), [0.03, 0.03, 0.05, 1.0]);
         p.fill(&ellipse([ix + sgn * hw * 0.16, cy - eh * 0.45], 2.6, 2.2, 0.0), [1.0, 1.0, 1.0, 1.0]);
     }
-    p.outline(&ellipse([ix, cy - 1.0], hw * 0.52, eh * 0.9, 0.0), 1.2);
+    p.outline(&ellipse([ix, cy - 1.0], hw * if round { 0.62 } else { 0.52 }, eh * if round { 0.95 } else { 0.9 }, 0.0), 1.2);
     // Thick tapered upper lash line with a flick past the outer corner.
     let lash = bez(&[[inner[0] - sgn * 2.0, inner[1] + 1.0], [cx - sgn * hw * 0.4, cy - eh * 1.25 + drop], [cx + sgn * hw * 0.35, cy - eh * 1.3 + drop], [outer[0] + sgn * 3.0, outer[1] + 1.0]], 12);
     p.stroke(&lash, 2.0, 5.5, 2.5, INK);
@@ -469,8 +515,17 @@ fn eye(p: &mut Pen, l: &Look, sgn: f32, mood: f32, iris: Rgba, slit: bool) {
     p.stroke(&bez(&[lower[0], lower[1], lower[2], lower[3]], 8), 0.4, 1.5, 0.4, INK);
     // Brow: inner end pulled down for a stern look.
     let by = cy - l.brow - mood * 4.0;
-    let brow = [[cx - sgn * hw * 1.0, by + l.angry], [cx, by - 1.0], [cx + sgn * hw * 1.1, by - l.angry * 0.6]];
-    p.stroke(&smooth(&brow, false, 6), 1.2, 4.2, 0.8, INK);
+    let brow = if l.mouth == MouthKind::Grin {
+        // Raised and arched: high in the middle, ends curling down a little.
+        [[cx - sgn * hw * 1.0, by + 2.0], [cx - sgn * hw * 0.1, by - 5.0], [cx + sgn * hw * 1.1, by + 1.0]]
+    } else if l.mouth == MouthKind::Set {
+        // Level and heavy.
+        [[cx - sgn * hw * 1.05, by], [cx, by - 0.8], [cx + sgn * hw * 1.1, by - 0.5]]
+    } else {
+        [[cx - sgn * hw * 1.0, by + l.angry], [cx, by - 1.0], [cx + sgn * hw * 1.1, by - l.angry * 0.6]]
+    };
+    let bw = l.brow_w;
+    p.stroke(&smooth(&brow, false, 6), 1.2 * bw, 4.2 * bw, 0.8 * bw, INK);
 }
 
 fn nose(p: &mut Pen, l: &Look) {
@@ -479,27 +534,96 @@ fn nose(p: &mut Pen, l: &Look) {
     p.stroke(&[[-5.0, y + 11.0], [0.0, y + 13.0]], 1.0, 1.4, 0.6, INK);
 }
 
-/// Closed or speaking mouth.
-fn mouth(p: &mut Pen, l: &Look, talk: bool) {
+/// Mouth at opening m: the character's closed mouth, or a half / fully
+/// open speaking mouth shaped for that character.
+fn mouth(p: &mut Pen, l: &Look, m: Mouth) {
     let (w, y, k) = (l.mouth_w, l.mouth_y, l.smile);
-    if talk {
-        let open = smooth(&[[-w, y - k * 0.4], [-w * 0.45, y - 4.0], [w * 0.45, y - 4.0], [w, y - k * 0.4], [w * 0.6, y + 10.0], [0.0, y + 13.0], [-w * 0.6, y + 10.0]], true, 8);
-        p.fill(&open, [0.14, 0.03, 0.04, 1.0]);
-        p.fill(&[[-w * 0.5, y - 3.5], [w * 0.5, y - 3.5], [w * 0.4, y + 1.5], [-w * 0.4, y + 1.5]], BONE);
-        p.fill(&smooth(&[[-w * 0.4, y + 9.0], [0.0, y + 4.0], [w * 0.4, y + 9.0], [0.0, y + 12.0]], true, 5), l.lip);
-        p.outline(&open, 1.6);
-    } else if l.grin {
-        // Open grin: teeth between a curved upper lip and a round lower lip.
-        let g = smooth(&[[-w, y - k], [-w * 0.4, y + 1.0], [w * 0.4, y + 1.0], [w, y - k], [w * 0.7, y + 8.0], [0.0, y + 12.0], [-w * 0.7, y + 8.0]], true, 8);
-        p.fill(&g, BONE);
-        p.stroke(&smooth(&[[-w * 0.9, y - k + 1.0], [0.0, y + 1.5], [w * 0.9, y - k + 1.0]], false, 6), 0.4, 1.0, 0.4, [0.3, 0.25, 0.25, 0.6]);
+    let dx = l.mouth_dx;
+    let talk = m != Mouth::Closed;
+    // Speaking opening: half is a narrow slit, open is the full mouth.
+    let (half_w, depth, top) = match m {
+        Mouth::Half => (0.62, 6.5, 2.0),
+        _ => (1.0, 13.0, 4.0),
+    };
+    if talk && l.mouth == MouthKind::Grin {
+        // Helen talks through her grin: teeth along the top, wide and curved.
+        let hw = w * if m == Mouth::Half { 0.8 } else { 1.0 };
+        let d = if m == Mouth::Half { 7.0 } else { 13.0 };
+        let g = smooth(&[[-hw, y - k], [-hw * 0.4, y + 1.0], [hw * 0.4, y + 1.0], [hw, y - k], [hw * 0.7, y + d * 0.65], [0.0, y + d], [-hw * 0.7, y + d * 0.65]], true, 8);
+        p.fill(&g, [0.14, 0.03, 0.04, 1.0]);
+        p.fill(&[[-hw * 0.85, y - k * 0.55], [hw * 0.85, y - k * 0.55], [hw * 0.75, y + 2.0], [-hw * 0.75, y + 2.0]], BONE);
+        if m == Mouth::Open {
+            p.fill(&smooth(&[[-hw * 0.4, y + d * 0.75], [0.0, y + d * 0.35], [hw * 0.4, y + d * 0.75], [0.0, y + d * 0.95]], true, 5), l.lip);
+        }
         p.outline(&g, 1.8);
-        p.stroke(&[[-w - 3.0, y - k - 1.0], [-w + 2.0, y - k + 3.0]], 0.4, 1.6, 0.4, INK);
-        p.stroke(&[[w + 3.0, y - k - 1.0], [w - 2.0, y - k + 3.0]], 0.4, 1.6, 0.4, INK);
-    } else {
-        let line = smooth(&[[-w, y - k], [-w * 0.4, y + 1.0], [w * 0.4, y + 1.0], [w, y - k]], false, 8);
-        p.stroke(&line, 0.6, 3.0, 0.6, INK);
-        p.stroke(&[[-w * 0.4, y + 5.0], [w * 0.4, y + 5.0]], 0.4, 1.6, 0.4, [l.lip[0], l.lip[1], l.lip[2], 0.8]);
+        return;
+    }
+    if talk && l.mouth == MouthKind::Faint {
+        // Miria: a small, neat oval, barely wider than her closed mouth.
+        let hw = w * if m == Mouth::Half { 0.7 } else { 0.95 };
+        let d = if m == Mouth::Half { 4.0 } else { 8.5 };
+        let o = ellipse([0.0, y + d * 0.35], hw, d * 0.6, 0.0);
+        p.fill(&o, [0.14, 0.03, 0.04, 1.0]);
+        p.outline(&o, 1.5);
+        return;
+    }
+    if talk && l.mouth == MouthKind::Tight {
+        // Deneve: a narrow, tense opening, slightly off-centre.
+        let hw = w * if m == Mouth::Half { 0.55 } else { 0.8 };
+        let d = if m == Mouth::Half { 4.5 } else { 9.0 };
+        let o = smooth(&[[dx - hw, y], [dx, y - 1.5], [dx + hw, y + 0.5], [dx + hw * 0.6, y + d * 0.8], [dx - hw * 0.1, y + d], [dx - hw * 0.7, y + d * 0.7]], true, 6);
+        p.fill(&o, [0.14, 0.03, 0.04, 1.0]);
+        if m == Mouth::Open {
+            p.fill(&[[dx - hw * 0.7, y - 1.0], [dx + hw * 0.7, y - 0.5], [dx + hw * 0.6, y + 2.0], [dx - hw * 0.6, y + 1.5]], BONE);
+        }
+        p.outline(&o, 1.6);
+        return;
+    }
+    if talk {
+        // Clare and the others: an open mouth under a straight upper lip.
+        let hw = w * half_w;
+        let open = smooth(&[[-hw, y - k * 0.4], [-hw * 0.45, y - top], [hw * 0.45, y - top], [hw, y - k * 0.4], [hw * 0.6, y + depth * 0.77], [0.0, y + depth], [-hw * 0.6, y + depth * 0.77]], true, 8);
+        p.fill(&open, [0.14, 0.03, 0.04, 1.0]);
+        p.fill(&[[-hw * 0.5, y - top + 0.5], [hw * 0.5, y - top + 0.5], [hw * 0.4, y + 1.5], [-hw * 0.4, y + 1.5]], BONE);
+        if m == Mouth::Open {
+            p.fill(&smooth(&[[-w * 0.4, y + 9.0], [0.0, y + 4.0], [w * 0.4, y + 9.0], [0.0, y + 12.0]], true, 5), l.lip);
+        }
+        p.outline(&open, 1.6);
+        return;
+    }
+    match l.mouth {
+        MouthKind::Grin => {
+            // Open grin: teeth between a curved upper lip and a round lower lip.
+            let g = smooth(&[[-w, y - k], [-w * 0.4, y + 1.0], [w * 0.4, y + 1.0], [w, y - k], [w * 0.7, y + 8.0], [0.0, y + 12.0], [-w * 0.7, y + 8.0]], true, 8);
+            p.fill(&g, BONE);
+            p.stroke(&smooth(&[[-w * 0.9, y - k + 1.0], [0.0, y + 1.5], [w * 0.9, y - k + 1.0]], false, 6), 0.4, 1.0, 0.4, [0.3, 0.25, 0.25, 0.6]);
+            p.outline(&g, 1.8);
+            p.stroke(&[[-w - 3.0, y - k - 1.0], [-w + 2.0, y - k + 3.0]], 0.4, 1.6, 0.4, INK);
+            p.stroke(&[[w + 3.0, y - k - 1.0], [w - 2.0, y - k + 3.0]], 0.4, 1.6, 0.4, INK);
+        }
+        MouthKind::Set => {
+            // Straight, firmly set line, level corners, short ticks at the ends.
+            p.stroke(&[[-w, y], [0.0, y + 0.4], [w, y]], 1.4, 3.2, 1.4, INK);
+            p.stroke(&[[-w - 1.0, y - 2.5], [-w - 1.5, y + 2.5]], 0.6, 1.6, 0.4, INK);
+            p.stroke(&[[w + 1.0, y - 2.5], [w + 1.5, y + 2.5]], 0.6, 1.6, 0.4, INK);
+            p.stroke(&[[-w * 0.4, y + 5.5], [w * 0.4, y + 5.5]], 0.4, 1.4, 0.4, [l.lip[0], l.lip[1], l.lip[2], 0.7]);
+        }
+        MouthKind::Faint => {
+            // Small closed mouth with a faint smile.
+            let line = smooth(&[[-w, y - 1.6], [0.0, y + 1.2], [w, y - 1.6]], false, 8);
+            p.stroke(&line, 0.4, 2.0, 0.4, INK);
+        }
+        MouthKind::Tight => {
+            // Tight line, corners pulled down, slightly crooked.
+            let line = smooth(&[[dx - w, y + 3.5], [dx - w * 0.3, y], [dx + w * 0.4, y - 0.6], [dx + w, y + 2.5]], false, 8);
+            p.stroke(&line, 0.6, 3.0, 0.6, INK);
+            p.stroke(&[[dx - w * 0.3, y + 5.5], [dx + w * 0.4, y + 5.0]], 0.4, 1.4, 0.4, [l.lip[0], l.lip[1], l.lip[2], 0.8]);
+        }
+        MouthKind::Plain => {
+            let line = smooth(&[[-w, y - k], [-w * 0.4, y + 1.0], [w * 0.4, y + 1.0], [w, y - k]], false, 8);
+            p.stroke(&line, 0.6, 3.0, 0.6, INK);
+            p.stroke(&[[-w * 0.4, y + 5.0], [w * 0.4, y + 5.0]], 0.4, 1.6, 0.4, [l.lip[0], l.lip[1], l.lip[2], 0.8]);
+        }
     }
 }
 
@@ -579,10 +703,21 @@ fn markings(p: &mut Pen, l: &Look, who: Who) {
             }
         }
         Who::Deneve => {
-            let x = l.w * 0.62;
-            p.stroke(&[[x - 4.0, 26.0], [x + 10.0, 50.0]], 0.6, 2.4, 0.4, [0.62, 0.36, 0.34, 0.9]);
-            p.stroke(&[[x + 1.0, 32.0], [x - 4.0, 36.0]], 0.3, 1.3, 0.3, [0.62, 0.36, 0.34, 0.8]);
-            p.stroke(&[[x + 5.0, 40.0], [x + 10.0, 37.0]], 0.3, 1.3, 0.3, [0.62, 0.36, 0.34, 0.8]);
+            // A healed slash across the lit (left) cheek, from under the eye
+            // down toward the jaw: dark red core, pale ridge beside it, and
+            // stitch marks, so it reads even at queue-chip size.
+            let a = [-l.w * 0.78, 20.0];
+            let b = [-l.w * 0.40, 58.0];
+            let mid = [(a[0] + b[0]) * 0.5 + 1.5, (a[1] + b[1]) * 0.5];
+            p.stroke(&smooth(&[[a[0] + 2.5, a[1] - 1.0], [mid[0] + 2.5, mid[1]], [b[0] + 2.5, b[1] - 1.0]], false, 6), 0.8, 2.6, 0.6, [1.0, 0.95, 0.90, 0.85]);
+            p.stroke(&smooth(&[a, mid, b], false, 6), 1.2, 4.2, 0.8, [0.50, 0.16, 0.16, 1.0]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = (dx * dx + dy * dy).sqrt();
+            let (nx, ny) = (-dy / len, dx / len);
+            for t in [0.25f32, 0.5, 0.75] {
+                let c = [a[0] + dx * t + 0.75, a[1] + dy * t];
+                p.stroke(&[[c[0] - nx * 5.0, c[1] - ny * 5.0], [c[0] + nx * 5.0, c[1] + ny * 5.0]], 0.6, 1.8, 0.6, [0.42, 0.14, 0.14, 0.95]);
+            }
         }
         _ => {}
     }
@@ -702,7 +837,7 @@ fn hair_deneve(p: &mut Pen, l: &Look) {
     hair_shape(p, l, &outline, &strands, Some([[-54.0, -104.0], [-24.0, -124.0], [24.0, -124.0], [54.0, -104.0]]), 0.22);
 }
 
-fn draw_clare_like(p: &mut Pen, l: &Look, who: Who, talk: bool) {
+fn draw_clare_like(p: &mut Pen, l: &Look, who: Who, m: Mouth) {
     let cloak = match who {
         Who::Miria => Some([0.80, 0.80, 0.78, 1.0]),
         Who::Deneve => Some([0.22, 0.26, 0.24, 1.0]),
@@ -737,12 +872,12 @@ fn draw_clare_like(p: &mut Pen, l: &Look, who: Who, talk: bool) {
     p.fill(&face, l.skin);
     cheek_shadow(p, l, 24.0);
     p.outline(&face, 3.2);
-    let mood = if talk { 1.0 } else { 0.0 };
+    let mood = if m != Mouth::Closed { 1.0 } else { 0.0 };
     for sgn in [-1.0, 1.0] {
         eye(p, l, sgn, mood, l.iris, false);
     }
     nose(p, l);
-    mouth(p, l, talk);
+    mouth(p, l, m);
     markings(p, l, who);
     // Front hair by character.
     match who {
@@ -753,7 +888,7 @@ fn draw_clare_like(p: &mut Pen, l: &Look, who: Who, talk: bool) {
     }
 }
 
-fn draw_raki(p: &mut Pen, l: &Look, talk: bool) {
+fn draw_raki(p: &mut Pen, l: &Look, m: Mouth) {
     let hood = [0.30, 0.22, 0.15, 1.0];
     let back = mirrored(&[[0.0, -150.0], [84.0, -136.0], [l.w + 48.0, -60.0], [l.w + 60.0, 40.0], [l.w + 50.0, 120.0], [0.0, 130.0]], 6);
     p.fill(&back, [0.17, 0.12, 0.08, 1.0]);
@@ -781,10 +916,10 @@ fn draw_raki(p: &mut Pen, l: &Look, talk: bool) {
     // Soot on the cheek.
     p.tone(&ellipse([-30.0, 46.0], 16.0, 9.0, 0.3), INK, 3.0, move |_, _| 0.8);
     for sgn in [-1.0, 1.0] {
-        eye(p, l, sgn, if talk { 1.0 } else { 0.0 }, l.iris, false);
+        eye(p, l, sgn, if m != Mouth::Closed { 1.0 } else { 0.0 }, l.iris, false);
     }
     nose(p, l);
-    mouth(p, l, talk);
+    mouth(p, l, m);
     // Messy dark hair: wide spiky fringe.
     let tips = [[78.0, 20.0], [62.0, -14.0], [44.0, -34.0], [24.0, -18.0], [8.0, -40.0], [-12.0, -20.0], [-30.0, -38.0], [-50.0, -16.0], [-66.0, -30.0], [-80.0, 22.0]];
     fringe(p, l, &tips, 20.0, -6.0, 12.0);
@@ -794,7 +929,7 @@ fn draw_raki(p: &mut Pen, l: &Look, talk: bool) {
     }
 }
 
-fn draw_ophelia(p: &mut Pen, l: &Look, talk: bool) {
+fn draw_ophelia(p: &mut Pen, l: &Look, m: Mouth) {
     // Long wave of black hair behind.
     let back = mirrored(&[[0.0, -142.0], [74.0, -130.0], [l.w + 30.0, -60.0], [l.w + 46.0, 40.0], [l.w + 60.0, 150.0], [l.w + 40.0, 250.0], [l.w * 0.3, 300.0], [0.0, 250.0]], 6);
     p.fill(&back, l.hair);
@@ -814,10 +949,10 @@ fn draw_ophelia(p: &mut Pen, l: &Look, talk: bool) {
         p.stroke(&smooth(&[a, b, c], false, 6), 0.4, 1.8, 0.3, [0.30, 0.05, 0.12, 0.85]);
     }
     for sgn in [-1.0, 1.0] {
-        eye(p, l, sgn, if talk { 1.0 } else { 0.0 }, l.iris, true);
+        eye(p, l, sgn, if m != Mouth::Closed { 1.0 } else { 0.0 }, l.iris, true);
     }
     nose(p, l);
-    mouth(p, l, talk);
+    mouth(p, l, m);
     // Dark lips.
     p.stroke(&smooth(&[[-l.mouth_w, l.mouth_y - 1.0], [0.0, l.mouth_y + 2.0], [l.mouth_w, l.mouth_y - 1.0]], false, 6), 1.0, 4.0, 1.0, l.lip);
     // Side-swept fringe over one eye.
@@ -825,7 +960,7 @@ fn draw_ophelia(p: &mut Pen, l: &Look, talk: bool) {
     fringe(p, l, &tips, 24.0, 0.0, 16.0);
 }
 
-fn draw_elder(p: &mut Pen, l: &Look, talk: bool) {
+fn draw_elder(p: &mut Pen, l: &Look, m: Mouth) {
     // Rough wool coat and a tied cord.
     let coat = mirrored(&[[0.0, 112.0], [34.0, 116.0], [100.0, 134.0], [156.0, 164.0], [178.0, 240.0], [180.0, 520.0], [0.0, 520.0]], 6);
     p.fill(&coat, [0.24, 0.20, 0.15, 1.0]);
@@ -854,7 +989,7 @@ fn draw_elder(p: &mut Pen, l: &Look, talk: bool) {
         p.stroke(&smooth(&[[-k, *y], [0.0, *y - 4.0], [k, *y]], false, 6), 0.3, 1.8, 0.3, [0.2, 0.12, 0.08, 0.8]);
     }
     for sgn in [-1.0f32, 1.0] {
-        eye(p, l, sgn, if talk { 1.0 } else { 0.0 }, l.iris, false);
+        eye(p, l, sgn, if m != Mouth::Closed { 1.0 } else { 0.0 }, l.iris, false);
         p.stroke(&[[sgn * (l.eye_x + 18.0), l.eye_y + 6.0], [sgn * (l.eye_x + 30.0), l.eye_y + 12.0]], 0.3, 1.6, 0.3, INK);
         p.stroke(&[[sgn * (l.eye_x + 18.0), l.eye_y + 14.0], [sgn * (l.eye_x + 28.0), l.eye_y + 24.0]], 0.3, 1.6, 0.3, INK);
         let bush = [[sgn * 4.0, l.eye_y - 30.0], [sgn * (l.eye_x + 10.0), l.eye_y - 36.0], [sgn * (l.eye_x + 26.0), l.eye_y - 22.0], [sgn * (l.eye_x + 12.0), l.eye_y - 26.0]];
@@ -867,8 +1002,12 @@ fn draw_elder(p: &mut Pen, l: &Look, talk: bool) {
     p.fill(&beard, l.hair);
     p.hatch(&beard, HATCH, 1.45, 5.5, 1.3);
     p.outline(&beard, 3.2);
-    let mw = if talk { 10.0 } else { 6.0 };
-    p.fill(&ellipse([0.0, 62.0], mw, if talk { 8.0 } else { 2.5 }, 0.0), [0.12, 0.03, 0.03, 1.0]);
+    let (mw, mh) = match m {
+        Mouth::Closed => (6.0, 2.5),
+        Mouth::Half => (8.0, 5.0),
+        Mouth::Open => (10.0, 8.0),
+    };
+    p.fill(&ellipse([0.0, 62.0], mw, mh, 0.0), [0.12, 0.03, 0.03, 1.0]);
     let stache = smooth(&[[-34.0, 52.0], [-14.0, 40.0], [0.0, 46.0], [14.0, 40.0], [34.0, 52.0], [14.0, 58.0], [0.0, 52.0], [-14.0, 58.0]], true, 5);
     p.fill(&stache, l.hair);
     p.outline(&stache, 2.4);
@@ -895,7 +1034,7 @@ fn draw_yoma(p: &mut Pen, who: Who) {
         angry: 13.0,
         mouth_w: 30.0,
         mouth_y: 66.0,
-        smile: 0.0, grin: false, lid: 0.0, cheek: 1.0, chin_w: 1.0,
+        smile: 0.0, lid: 0.0, cheek: 1.0, chin_w: 1.0, brow_w: 1.0, mouth: MouthKind::Plain, mouth_dx: 0.0,
     };
     if long {
         l = Look { w: 46.0, jaw: 0.6, chin: 150.0, eye_x: 22.0, eye_y: 14.0, eye_w: 22.0, eye_h: 9.0, mouth_w: 16.0, mouth_y: 112.0, angry: 10.0, ..l };
@@ -1039,12 +1178,12 @@ fn draw_worm(p: &mut Pen) {
     p.outline(&ellipse(c, 62.0, 52.0, 0.0), 3.4);
 }
 
-fn draw_who(p: &mut Pen, who: Who, talk: bool) {
+fn draw_who(p: &mut Pen, who: Who, m: Mouth) {
     match who {
-        Who::Clare | Who::Miria | Who::Helen | Who::Deneve => draw_clare_like(p, &look(who), who, talk),
-        Who::Raki => draw_raki(p, &look(who), talk),
-        Who::Ophelia => draw_ophelia(p, &look(who), talk),
-        Who::Elder => draw_elder(p, &look(who), talk),
+        Who::Clare | Who::Miria | Who::Helen | Who::Deneve => draw_clare_like(p, &look(who), who, m),
+        Who::Raki => draw_raki(p, &look(who), m),
+        Who::Ophelia => draw_ophelia(p, &look(who), m),
+        Who::Elder => draw_elder(p, &look(who), m),
         Who::Yoma | Who::LongYoma => draw_yoma(p, who),
         Who::Worm => draw_worm(p),
     }
@@ -1100,7 +1239,7 @@ pub fn hud_bust_band(who: Who, px_w: u32, band: Band) -> Canvas {
         Who::Worm => ([240.0, 176.0], 1.0),
         _ => ([240.0, 176.0], 1.2),
     };
-    draw_who(&mut Pen { cv: &mut cv, o, s }, who, false);
+    draw_who(&mut Pen { cv: &mut cv, o, s }, who, Mouth::Closed);
     // Paper/ink frame.
     cv.ring(&rect(HUD_W, HUD_H, 8.0), 16.0, INK);
     cv.ring(&rect(HUD_W, HUD_H, 21.0), 3.4, [BONE[0], BONE[1], BONE[2], 0.85]);
@@ -1112,11 +1251,16 @@ pub fn hud_bust_band(who: Who, px_w: u32, band: Band) -> Canvas {
 /// Story bust: a slanted ink panel the head and hair break out of the top of.
 /// Transparent outside the panel, so it stands on the scene art.
 pub fn scene_bust(who: Who, talk: bool, px_w: u32) -> Canvas {
-    scene_bust_band(who, talk, px_w, Band::full(scene_rows(px_w)))
+    scene_bust_mouth(who, if talk { Mouth::Open } else { Mouth::Closed }, px_w)
+}
+
+/// Story bust with one pre-baked mouth frame.
+pub fn scene_bust_mouth(who: Who, m: Mouth, px_w: u32) -> Canvas {
+    scene_bust_band(who, m, px_w, Band::full(scene_rows(px_w)))
 }
 
 /// One band of a story bust (see Band).
-pub fn scene_bust_band(who: Who, talk: bool, px_w: u32, band: Band) -> Canvas {
+pub fn scene_bust_band(who: Who, m: Mouth, px_w: u32, band: Band) -> Canvas {
     let mut cv = Surf::new(px_w, SCENE_W, band);
     let panel = vec![[44.0, 124.0], [390.0, 100.0], [380.0, SCENE_H], [10.0, SCENE_H]];
     cv.fill_with(&panel, move |x, y| {
@@ -1130,7 +1274,7 @@ pub fn scene_bust_band(who: Who, talk: bool, px_w: u32, band: Band) -> Canvas {
     });
     cv.ring(&panel, 7.0, INK);
     cv.ring(&[[52.0, 134.0], [382.0, 112.0], [372.0, SCENE_H - 8.0], [22.0, SCENE_H - 8.0]], 2.4, [BONE[0], BONE[1], BONE[2], 0.8]);
-    draw_who(&mut Pen { cv: &mut cv, o: [200.0, 232.0], s: 1.28 }, who, talk);
+    draw_who(&mut Pen { cv: &mut cv, o: [200.0, 232.0], s: 1.28 }, who, m);
     cv.cv
 }
 
@@ -1145,8 +1289,8 @@ pub type Baked = (&'static str, u32, u32, Vec<u8>);
 struct Job {
     key: &'static str,
     who: Who,
-    /// None = HUD bust; Some(talk) = story bust.
-    scene: Option<bool>,
+    /// None = HUD bust; Some(mouth) = story bust frame.
+    scene: Option<Mouth>,
 }
 
 /// HUD busts first (combat opens with them), story busts after.
@@ -1158,9 +1302,9 @@ fn jobs() -> Vec<Job> {
         }
     }
     for who in ALL {
-        for talk in [false, true] {
-            if let Some(key) = who.scene_key(talk) {
-                v.push(Job { key, who, scene: Some(talk) });
+        for m in Mouth::ALL {
+            if let Some(key) = who.scene_mouth_key(m) {
+                v.push(Job { key, who, scene: Some(m) });
             }
         }
     }
@@ -1170,7 +1314,7 @@ fn jobs() -> Vec<Job> {
 fn bake_job(j: &Job, hud_px: u32, scene_px: u32) -> Baked {
     let cv = match j.scene {
         None => hud_bust(j.who, hud_px),
-        Some(talk) => scene_bust(j.who, talk, scene_px),
+        Some(m) => scene_bust_mouth(j.who, m, scene_px),
     };
     let px = cv.rgba8();
     (j.key, cv.w, cv.h, px)
@@ -1190,7 +1334,7 @@ pub fn bake_count() -> usize {
 fn bake_band(j: &Job, hud_px: u32, scene_px: u32, band: Band) -> Canvas {
     match j.scene {
         None => hud_bust_band(j.who, hud_px, band),
-        Some(talk) => scene_bust_band(j.who, talk, scene_px, band),
+        Some(m) => scene_bust_band(j.who, m, scene_px, band),
     }
 }
 
@@ -1371,7 +1515,7 @@ mod tests {
     fn baked_set_covers_hud_then_story_with_sized_buffers() {
         let all = bake_all(48, 60);
         assert_eq!(all.len(), bake_count());
-        assert_eq!(bake_count(), 9 + 14);
+        assert_eq!(bake_count(), 9 + 21);
         for (i, (key, w, h, px)) in all.iter().enumerate() {
             assert_eq!(px.len() as u32, w * h * 4, "{key}");
             assert_eq!(key.starts_with("portrait/scene/"), i >= 9, "{key} order: HUD busts first");
@@ -1392,7 +1536,7 @@ mod tests {
                 let mut y0 = 0;
                 while y0 < h {
                     let n = 37.min(h - y0);
-                    let band = if scene { scene_bust_band(who, true, SCENE_PX, Band { y0, rows: n, full_h: h }) } else { hud_bust_band(who, HUD_PX, Band { y0, rows: n, full_h: h }) };
+                    let band = if scene { scene_bust_band(who, Mouth::Open, SCENE_PX, Band { y0, rows: n, full_h: h }) } else { hud_bust_band(who, HUD_PX, Band { y0, rows: n, full_h: h }) };
                     assert_eq!((band.w, band.h), (w, n));
                     rows.extend(band.rgba8());
                     y0 += n;
@@ -1408,3 +1552,152 @@ mod tests {
             }
         }
     }
+
+/// Decoded painted portrait: (width, height, RGBA8).
+pub type PaintedImage = (u32, u32, Vec<u8>);
+
+enum Slot {
+    Loading,
+    Ready(PaintedImage),
+    Failed,
+}
+
+type LoadResult = (&'static str, Result<PaintedImage, String>);
+
+/// Loads painted portrait files off the frame's critical path and keeps the
+/// decoded pixels in CPU memory, so reopening the Codex only re-uploads them.
+/// Native: a background thread reads and decodes. Wasm: an asynchronous XHR
+/// delivers the bytes, and each image is decoded on a later poll, one per
+/// poll. Each key is tried at most once per session; a failure is logged
+/// once and remembered.
+#[derive(Default)]
+pub struct PaintedLoader {
+    slots: std::collections::HashMap<&'static str, Slot>,
+    #[cfg(not(target_arch = "wasm32"))]
+    rx: Option<std::sync::mpsc::Receiver<LoadResult>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    tx: Option<std::sync::mpsc::Sender<LoadResult>>,
+    /// Wasm: fetched file bytes waiting to be decoded.
+    #[cfg(target_arch = "wasm32")]
+    fetched: std::rc::Rc<std::cell::RefCell<Vec<LoadResult>>>,
+}
+
+impl PaintedLoader {
+    /// Start loading a key unless it was already requested this session.
+    pub fn request(&mut self, key: &'static str) {
+        if self.slots.contains_key(key) {
+            return;
+        }
+        self.slots.insert(key, Slot::Loading);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.tx.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.tx = Some(tx);
+                self.rx = Some(rx);
+            }
+            let tx = self.tx.clone().unwrap();
+            let spawned = std::thread::Builder::new().name("painted-portrait".into()).spawn(move || {
+                let _ = tx.send((key, crate::io::load_rgba(key)));
+            });
+            if spawned.is_err() {
+                // No thread: fall back to loading here, still only once.
+                let r = crate::io::load_rgba(key);
+                self.finish(key, r);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if key.starts_with("portrait/") {
+                let r = crate::io::load_rgba(key);
+                self.finish(key, r);
+            } else if let Err(e) = fetch_async(key, self.fetched.clone()) {
+                self.finish(key, Err(e));
+            }
+        }
+    }
+
+    /// Collect finished loads. Returns the keys that failed just now.
+    pub fn poll(&mut self) -> Vec<&'static str> {
+        let mut results: Vec<LoadResult> = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(rx) = &self.rx {
+            while let Ok(r) = rx.try_recv() {
+                results.push(r);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Decode at most one fetched file per poll.
+            let next = self.fetched.borrow_mut().pop();
+            if let Some((key, bytes)) = next {
+                let decoded = bytes.and_then(|(_, _, b)| crate::io::decode_rgba(key, &b));
+                results.push((key, decoded));
+            }
+        }
+        let mut failed = Vec::new();
+        for (key, r) in results {
+            if r.is_err() {
+                failed.push(key);
+            }
+            self.finish(key, r);
+        }
+        failed
+    }
+
+    fn finish(&mut self, key: &'static str, r: Result<PaintedImage, String>) {
+        let slot = match r {
+            Ok(img) => Slot::Ready(img),
+            Err(e) => {
+                log::warn!("painted portrait {key}: {e} (not retried)");
+                Slot::Failed
+            }
+        };
+        self.slots.insert(key, slot);
+    }
+
+    /// The decoded image, if it has loaded.
+    pub fn ready(&self, key: &str) -> Option<&PaintedImage> {
+        match self.slots.get(key) {
+            Some(Slot::Ready(img)) => Some(img),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn failed(&self, key: &str) -> bool {
+        matches!(self.slots.get(key), Some(Slot::Failed))
+    }
+
+    #[cfg(test)]
+    pub fn requested(&self, key: &str) -> bool {
+        self.slots.contains_key(key)
+    }
+}
+
+/// Wasm: start an asynchronous GET; the bytes (or an error) land in out.
+#[cfg(target_arch = "wasm32")]
+fn fetch_async(key: &'static str, out: std::rc::Rc<std::cell::RefCell<Vec<LoadResult>>>) -> Result<(), String> {
+    use wasm_bindgen::JsCast;
+    let xhr = web_sys::XmlHttpRequest::new().map_err(|e| format!("{e:?}"))?;
+    xhr.override_mime_type("text/plain; charset=x-user-defined").map_err(|e| format!("{e:?}"))?;
+    xhr.open_with_async("GET", key, true).map_err(|e| format!("{e:?}"))?;
+    let x = xhr.clone();
+    let done = out.clone();
+    let onload = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let status = x.status().unwrap_or(0);
+        let r = if status != 200 {
+            Err(format!("GET {key} -> {status}"))
+        } else {
+            let text = x.response_text().ok().flatten().unwrap_or_default();
+            Ok((0, 0, text.chars().map(|c| { let u = c as u32; if u < 256 { u as u8 } else { (u & 0xff) as u8 } }).collect()))
+        };
+        done.borrow_mut().push((key, r));
+    });
+    xhr.set_onload(Some(onload.unchecked_ref()));
+    let onerror = wasm_bindgen::closure::Closure::once_into_js(move || {
+        out.borrow_mut().push((key, Err(format!("GET {key} failed"))));
+    });
+    xhr.set_onerror(Some(onerror.unchecked_ref()));
+    xhr.send().map_err(|e| format!("{e:?}"))
+}
