@@ -180,6 +180,12 @@ impl Renderer {
         paths.extend_from_slice(KENNEY);
         paths.sort_unstable();
         paths.dedup();
+        // Procedural C1/C4 world map, town icons and party marker (crate::mapart).
+        let towns: Vec<(&str, f32, f32)> = crate::catalog::LOCATIONS.iter().map(|l| (l.id, l.x, l.y)).collect();
+        for (key, w, h, px) in crate::mapart::bake_all(&towns) {
+            images.insert(key.into(), upload_rgba_srgb(context, key, w, h, &px));
+        }
+
         for rel in paths {
             match load_rgba(rel) {
                 Ok((w, h, px)) => {
@@ -191,12 +197,6 @@ impl Renderer {
         // Procedural C2 cut-in art (crate::inkart), baked once.
         for (key, w, h, px) in crate::inkart::bake_all() {
             images.insert(key.into(), upload_rgba(context, key, w, h, &px));
-        }
-
-        // Procedural C1/C4 world map, town icons and party marker (crate::mapart).
-        let towns: Vec<(&str, f32, f32)> = crate::catalog::LOCATIONS.iter().map(|l| (l.id, l.x, l.y)).collect();
-        for (key, w, h, px) in crate::mapart::bake_all(&towns) {
-            images.insert(key.into(), upload_rgba_srgb(context, key, w, h, &px));
         }
 
         Self {
@@ -214,8 +214,8 @@ impl Renderer {
             pixel,
             white,
             font,
-            images,
             map_glide: std::cell::Cell::new([f32::NAN; 3]),
+            images,
             depth,
             depth_view,
             screen,

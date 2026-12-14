@@ -207,10 +207,10 @@ pub struct Renderer {
     pixel: gpu::Sampler,
     white: GpuTex,
     font: GpuTex,
-    images: HashMap<String, GpuTex>,
     /// World-map marker follow state: drawn x, y and the time it was last drawn
     /// (NaN until the first map frame). Presentation only.
     map_glide: std::cell::Cell<[f32; 3]>,
+    images: HashMap<String, GpuTex>,
     depth: gpu::Texture,
     depth_view: gpu::TextureView,
     screen: gpu::Extent,
