@@ -145,26 +145,22 @@ impl Canvas {
     /// Tapered brush stroke: width w0 at the start, wm mid-way, w1 at the
     /// end (a manga G-pen line).
     pub fn stroke(&mut self, pts: &[P], w0: f32, wm: f32, w1: f32, c: Rgba) {
-        let n = pts.len();
-        if n < 2 {
-            return;
+        let poly = stroke_poly(pts, w0, wm, w1);
+        if poly.len() >= 3 {
+            self.fill(&poly, c);
         }
-        let mut l = Vec::with_capacity(n * 2);
-        let mut r = Vec::with_capacity(n);
-        for i in 0..n {
-            let a = pts[i.saturating_sub(1)];
-            let b = pts[(i + 1).min(n - 1)];
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let len = (dx * dx + dy * dy).sqrt().max(1e-5);
-            let t = i as f32 / (n - 1) as f32;
-            let wdt = if t < 0.5 { w0 + (wm - w0) * (t * 2.0) } else { wm + (w1 - wm) * (t * 2.0 - 1.0) };
-            let (nx, ny) = (-dy / len * wdt * 0.5, dx / len * wdt * 0.5);
-            l.push([pts[i][0] + nx, pts[i][1] + ny]);
-            r.push([pts[i][0] - nx, pts[i][1] - ny]);
-        }
-        r.reverse();
-        l.extend(r);
-        self.fill(&l, c);
+    }
+
+    /// Fill a shape, but only inside another shape (eyes: iris in the lids).
+    pub fn fill_in(&mut self, pts: &[P], clipper: &[P], paint: impl Fn(f32, f32) -> Rgba) {
+        let Some(m) = self.mask(clipper) else { return };
+        let s = self.s;
+        self.fill_with(pts, |x, y| {
+            let (lx, ly) = ((x * s) as i32 - m.x0, (y * s) as i32 - m.y0);
+            let k = if lx < 0 || ly < 0 || lx >= m.w || ly >= m.h { 0.0 } else { m.cov[(ly * m.w + lx) as usize].min(1.0) };
+            let c = paint(x, y);
+            [c[0], c[1], c[2], c[3] * k]
+        });
     }
 
     /// Ink outline of a closed shape.
@@ -215,6 +211,31 @@ impl Canvas {
     pub fn alpha(&self, x: u32, y: u32) -> f32 {
         self.px[(y * self.w + x) as usize][3]
     }
+}
+
+/// Outline polygon of a tapered stroke: width w0 at the start, wm mid-way
+/// and w1 at the end.
+pub fn stroke_poly(pts: &[P], w0: f32, wm: f32, w1: f32) -> Vec<P> {
+    let n = pts.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut l = Vec::with_capacity(n * 2);
+    let mut r = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = pts[i.saturating_sub(1)];
+        let b = pts[(i + 1).min(n - 1)];
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-5);
+        let t = i as f32 / (n - 1) as f32;
+        let wdt = if t < 0.5 { w0 + (wm - w0) * (t * 2.0) } else { wm + (w1 - wm) * (t * 2.0 - 1.0) };
+        let (nx, ny) = (-dy / len * wdt * 0.5, dx / len * wdt * 0.5);
+        l.push([pts[i][0] + nx, pts[i][1] + ny]);
+        r.push([pts[i][0] - nx, pts[i][1] - ny]);
+    }
+    r.reverse();
+    l.extend(r);
+    l
 }
 
 fn span(line: &mut [f32], xa: f32, xb: f32, wgt: f32) {
@@ -337,43 +358,50 @@ pub fn clare_flash(px_w: u32) -> Canvas {
     cv.fill(&[[326.0, 318.0], [332.0, 318.0], [331.0, 352.0], [327.0, 352.0]], SILVER);
     cv.fill(&[[316.0, 328.0], [342.0, 328.0], [342.0, 333.0], [316.0, 333.0]], SILVER);
     // Back hair mass (behind the face).
-    let back = bez(&[[220.0, 270.0], [200.0, 200.0], [205.0, 110.0], [260.0, 60.0], [320.0, 20.0], [420.0, 40.0], [440.0, 120.0], [455.0, 180.0], [440.0, 250.0], [410.0, 270.0]], 12);
+    let back = bez(&[[220.0, 270.0], [200.0, 200.0], [205.0, 110.0], [260.0, 60.0], [320.0, 20.0], [420.0, 40.0], [440.0, 120.0], [455.0, 170.0], [436.0, 214.0], [404.0, 226.0]], 12);
     cv.fill(&back, HAIR_SHADE);
     cv.hatch(&back, [0.25, 0.22, 0.16, 0.8], 1.2, 5.0, 1.5);
-    // Face: three-quarter view looking right, pointed anime chin.
-    let face = bez(&[[250.0, 120.0], [300.0, 100.0], [370.0, 100.0], [392.0, 140.0], [400.0, 170.0], [398.0, 205.0], [388.0, 228.0], [378.0, 252.0], [362.0, 272.0], [338.0, 286.0], [312.0, 280.0], [276.0, 262.0], [252.0, 240.0], [236.0, 205.0], [238.0, 160.0], [250.0, 120.0]], 10);
+    // Face: three-quarter view looking right; angular jaw, sharp chin.
+    let mut face = bez(&[[250.0, 120.0], [300.0, 100.0], [370.0, 100.0], [392.0, 140.0], [402.0, 172.0], [398.0, 210.0], [386.0, 236.0]], 10);
+    face.extend([[376.0, 262.0], [358.0, 282.0], [346.0, 298.0], [326.0, 292.0], [296.0, 280.0], [270.0, 262.0], [252.0, 240.0], [238.0, 205.0], [238.0, 160.0]]);
     cv.fill(&face, SKIN);
-    // Cel shadow on the far cheek.
+    // Cel shadow on the far cheek and a hard shadow under the jaw.
     let shade = bez(&[[244.0, 160.0], [262.0, 190.0], [268.0, 230.0], [300.0, 268.0], [280.0, 262.0], [252.0, 240.0], [238.0, 205.0], [238.0, 175.0], [244.0, 160.0]], 8);
     cv.tone(&shade, INK, 4.0, |_, _| 0.45);
+    cv.tone(&[[300.0, 276.0], [346.0, 298.0], [372.0, 268.0], [330.0, 282.0]], INK, 4.0, |_, _| 0.6);
     cv.outline(&face, 3.0);
+    // Cheekbone crease and the jaw line, inked sharper.
+    cv.stroke(&[[392.0, 232.0], [376.0, 262.0], [358.0, 282.0], [346.0, 298.0]], 1.0, 4.5, 2.0, INK);
+    cv.stroke(&[[286.0, 238.0], [318.0, 270.0], [346.0, 298.0]], 0.5, 3.0, 2.5, INK);
     // Ear peeking out of the hair.
     let ear = bez(&[[240.0, 180.0], [222.0, 172.0], [218.0, 205.0], [242.0, 214.0]], 8);
     cv.fill(&ear, SKIN);
     cv.stroke(&ear, 1.0, 3.0, 1.0, INK);
-    // Eyes: thick tapered upper lids, silver irises, cold glints.
-    for (cx, cy, rw, tilt) in [(298.0f32, 182.0f32, 32.0f32, 0.08f32), (366.0, 180.0, 22.0, -0.05)] {
-        let white = bez(&[[cx - rw, cy + 2.0], [cx - rw * 0.4, cy - 14.0], [cx + rw * 0.5, cy - 14.0], [cx + rw, cy - 4.0], [cx + rw * 0.4, cy + 10.0], [cx - rw * 0.4, cy + 11.0], [cx - rw, cy + 2.0]], 8);
+    // Eyes: narrow slits under a heavy flat upper lid, silver iris with a
+    // small pupil, brows low and angled down toward the nose.
+    for (cx, cy, rw) in [(298.0f32, 184.0f32, 33.0f32), (367.0, 183.0, 22.0)] {
+        let white = bez(&[[cx - rw, cy + 3.0], [cx - rw * 0.4, cy - 8.0], [cx + rw * 0.5, cy - 9.0], [cx + rw, cy - 5.0], [cx + rw * 0.5, cy + 6.0], [cx - rw * 0.3, cy + 7.0], [cx - rw, cy + 3.0]], 8);
         cv.fill(&white, BONE);
-        let iris = ellipse([cx + rw * 0.15, cy - 1.0], rw * 0.48, 13.0, tilt);
-        cv.fill_with(&iris, |_, y| {
-            let t = ((y - (cy - 13.0)) / 26.0).clamp(0.0, 1.0);
-            [SILVER[0] * (0.55 + 0.45 * t), SILVER[1] * (0.55 + 0.45 * t), SILVER[2] * (0.6 + 0.4 * t), 1.0]
+        let iris = ellipse([cx + rw * 0.22, cy - 1.0], rw * 0.36, 9.5, 0.0);
+        cv.fill_in(&iris, &white, |_, y| {
+            let t = ((y - (cy - 10.0)) / 19.0).clamp(0.0, 1.0);
+            [SILVER[0] * (0.42 + 0.58 * t), SILVER[1] * (0.42 + 0.58 * t), SILVER[2] * (0.5 + 0.5 * t), 1.0]
         });
-        cv.fill(&ellipse([cx + rw * 0.15, cy - 1.0], rw * 0.17, 5.0, 0.0), [0.1, 0.11, 0.14, 1.0]);
-        cv.outline(&iris, 1.6);
-        cv.fill(&ellipse([cx + rw * 0.28, cy - 5.0], 3.0, 2.4, 0.0), [1.0, 1.0, 1.0, 1.0]);
-        let lid = bez(&[[cx - rw - 4.0, cy + 4.0], [cx - rw * 0.4, cy - 17.0], [cx + rw * 0.5, cy - 17.0], [cx + rw + 6.0, cy - 6.0]], 12);
-        cv.stroke(&lid, 2.0, 7.0, 3.0, INK);
-        cv.stroke(&[[cx + rw + 2.0, cy - 6.0], [cx + rw + 12.0, cy - 10.0]], 3.0, 2.0, 0.5, INK);
-        cv.stroke(&bez(&[[cx - rw * 0.5, cy + 11.0], [cx, cy + 14.0], [cx + rw * 0.4, cy + 12.0], [cx + rw * 0.8, cy + 7.0]], 6), 0.4, 1.8, 0.4, INK);
-        // Brow angled down toward the nose: a hard stare.
-        let brow = [[cx - rw * 0.9, cy - 30.0 - 6.0 * tilt.signum()], [cx, cy - 28.0], [cx + rw * 0.9, cy - 22.0]];
-        cv.stroke(&brow, 1.0, 4.5, 1.0, INK);
+        cv.fill_in(&ellipse([cx + rw * 0.22, cy - 1.0], 2.8, 5.2, 0.0), &white, |_, _| [0.06, 0.07, 0.1, 1.0]);
+        let ring = ellipse([cx + rw * 0.22, cy - 1.0], rw * 0.36, 9.5, 0.0);
+        cv.fill_in(&stroke_ring(&ring, 1.6), &white, |_, _| INK);
+        cv.fill(&ellipse([cx + rw * 0.3, cy - 4.0], 2.0, 1.7, 0.0), [1.0, 1.0, 1.0, 1.0]);
+        // Heavy flat upper lid ending in a sharp outer flick; thin lower lid.
+        let lid = bez(&[[cx - rw - 3.0, cy + 4.0], [cx - rw * 0.4, cy - 11.0], [cx + rw * 0.5, cy - 12.0], [cx + rw + 3.0, cy - 6.0]], 12);
+        cv.stroke(&lid, 2.0, 8.5, 3.0, INK);
+        cv.stroke(&[[cx + rw, cy - 6.0], [cx + rw + 14.0, cy - 12.0]], 3.5, 2.0, 0.4, INK);
+        cv.stroke(&bez(&[[cx - rw * 0.7, cy + 8.0], [cx - rw * 0.2, cy + 9.0], [cx + rw * 0.4, cy + 8.0], [cx + rw * 0.9, cy + 4.0]], 6), 0.3, 1.6, 0.4, INK);
+        // Brow: low, thick at the outer end, driving down toward the nose.
+        cv.stroke(&[[cx - rw * 1.05, cy - 25.0], [cx - rw * 0.1, cy - 20.0], [cx + rw * 0.95, cy - 13.0]], 1.5, 7.0, 3.0, INK);
     }
-    // Nose and a set mouth.
-    cv.stroke(&[[352.0, 205.0], [360.0, 228.0], [352.0, 232.0]], 0.5, 2.5, 1.5, INK);
-    cv.stroke(&bez(&[[322.0, 258.0], [334.0, 255.0], [346.0, 255.0], [356.0, 258.0]], 6), 0.5, 3.0, 0.5, INK);
+    // Nose and a set, flat mouth.
+    cv.stroke(&[[354.0, 210.0], [364.0, 234.0], [352.0, 238.0]], 0.5, 2.5, 1.5, INK);
+    cv.stroke(&bez(&[[322.0, 268.0], [334.0, 265.0], [348.0, 265.0], [360.0, 269.0]], 6), 0.5, 3.2, 0.5, INK);
     // Bangs: pointed strands falling over the brow, ink-lined.
     let bang = bez(&[[200.0, 210.0], [195.0, 120.0], [240.0, 40.0], [330.0, 30.0], [420.0, 24.0], [450.0, 90.0], [446.0, 180.0],
         [440.0, 200.0], [428.0, 150.0], [420.0, 128.0],
@@ -421,8 +449,52 @@ pub fn clare_flash(px_w: u32) -> Canvas {
     cv
 }
 
-/// Claw: a yoma face lunging out of a blood panel, fangs bared, a taloned
-/// hand reaching across the frame.
+/// Point at an angle (radians, y down) and distance from a base.
+fn along(p: P, a: f32, d: f32) -> P {
+    [p[0] + a.cos() * d, p[1] + a.sin() * d]
+}
+
+/// One gaunt, knuckled finger: three bones with joints, ending in a hooked
+/// talon. angle in radians (pi = pointing left), curl bends it each joint.
+fn clawed_finger(cv: &mut Canvas, base: P, angle: f32, lens: [f32; 3], curl: f32, wdt: f32) {
+    let mut pts = vec![base];
+    let mut a = angle;
+    for l in lens {
+        let p = along(*pts.last().unwrap(), a, l);
+        pts.push(p);
+        a += curl;
+    }
+    let outer = stroke_poly(&pts, wdt + 7.0, wdt * 0.8 + 7.0, wdt * 0.45 + 7.0);
+    cv.fill(&outer, INK);
+    let bone = stroke_poly(&pts, wdt, wdt * 0.8, wdt * 0.45);
+    cv.fill(&bone, YOMA_SKIN);
+    cv.hatch(&bone, [0.06, 0.03, 0.03, 0.75], -0.4, 5.0, 1.5);
+    // Knuckles: bony knobs at the joints with a crease.
+    for (i, p) in pts.iter().enumerate().skip(1).take(2) {
+        let r = wdt * (0.62 - 0.12 * i as f32);
+        let knob = ellipse(*p, r, r * 0.9, 0.0);
+        cv.fill(&knob, [0.44, 0.39, 0.35, 1.0]);
+        cv.outline(&knob, 2.4);
+        cv.stroke(&[along(*p, a - 1.9, r * 0.9), along(*p, a + 1.2, r * 0.9)], 0.4, 2.0, 0.4, INK);
+    }
+    // Hooked talon: keeps turning toward the palm.
+    let tip = pts[3];
+    let mut q = vec![tip];
+    let mut ta = a;
+    let mut cur = tip;
+    for _ in 0..12 {
+        cur = along(cur, ta, 4.6 + 0.0);
+        ta += 0.14;
+        q.push(cur);
+    }
+    cv.fill(&stroke_poly(&q, wdt * 0.55 + 5.0, wdt * 0.38 + 5.0, 3.0), INK);
+    cv.fill(&stroke_poly(&q, wdt * 0.5, wdt * 0.3, 0.8), [0.86, 0.82, 0.72, 1.0]);
+    cv.stroke(&q[1..8], 0.4, 1.8, 0.3, [0.3, 0.26, 0.22, 1.0]);
+}
+
+/// Claw: a gaunt yoma face lunging out of a blood panel, hair wild, skin
+/// stretched over the skull, a heavy knuckled hand with hooked talons
+/// reaching across the frame.
 pub fn yoma_claw(px_w: u32) -> Canvas {
     let mut cv = Canvas::new(px_w, (px_w as f32 * PANEL_H / PANEL_W) as u32, PANEL_W);
     let frame = panel(PANEL_W, PANEL_H, SLANT);
@@ -431,78 +503,130 @@ pub fn yoma_claw(px_w: u32) -> Canvas {
         [BLOOD[0] * (0.5 + 0.7 * t), BLOOD[1], BLOOD[2], 1.0]
     });
     cv.tone(&frame, INK, 5.0, |x, _| ((620.0 - x) / 620.0).clamp(0.0, 1.0) * 0.6);
-    focus_lines(&mut cv, [700.0, 190.0], 210.0, 1000.0, 80, [0.98, 0.92, 0.85, 0.9], 29);
-    // Head: gaunt, pointed ears, lowered brow, lunging toward the viewer.
-    let head = bez(&[[560.0, 120.0], [580.0, 40.0], [690.0, 10.0], [790.0, 50.0], [850.0, 90.0], [860.0, 180.0], [840.0, 250.0], [810.0, 320.0], [740.0, 380.0], [690.0, 380.0], [630.0, 370.0], [580.0, 320.0], [560.0, 250.0], [548.0, 180.0], [560.0, 120.0]], 10);
-    for ear in [vec![[565.0, 150.0], [500.0, 105.0], [568.0, 200.0]], vec![[848.0, 140.0], [920.0, 92.0], [846.0, 200.0]]] {
+    focus_lines(&mut cv, [704.0, 190.0], 210.0, 1000.0, 80, [0.98, 0.92, 0.85, 0.9], 29);
+    let hair_col: Rgba = [0.17, 0.13, 0.10, 1.0];
+    // Wild ragged hair flying out behind the skull: long jagged strands.
+    for i in 0..30u32 {
+        let t = i as f32 / 29.0;
+        let a = std::f32::consts::PI * (0.92 + 1.16 * t) + (hash(i + 90) - 0.5) * 0.25;
+        let root = [704.0 + a.cos() * 96.0, 125.0 + a.sin() * 104.0];
+        let len = 90.0 + 120.0 * hash(i + 3);
+        let bend = (hash(i + 40) - 0.5) * 70.0;
+        let d = [a.cos(), a.sin()];
+        let nrm = [-d[1], d[0]];
+        let path = bez(&[root, [root[0] + d[0] * len * 0.35 + nrm[0] * bend * 0.4, root[1] + d[1] * len * 0.35 + nrm[1] * bend * 0.4], [root[0] + d[0] * len * 0.7 + nrm[0] * bend, root[1] + d[1] * len * 0.7 + nrm[1] * bend], [root[0] + d[0] * len + nrm[0] * bend * 1.6, root[1] + d[1] * len + nrm[1] * bend * 1.6]], 10);
+        let wdt = 24.0 + 12.0 * hash(i + 7);
+        cv.fill(&stroke_poly(&path, wdt + 6.0, wdt * 0.6 + 6.0, 3.0), INK);
+        cv.fill(&stroke_poly(&path, wdt, wdt * 0.55, 1.0), hair_col);
+        cv.stroke(&path[1..8], 0.5, 2.0, 0.4, [0.5, 0.42, 0.34, 0.8]);
+    }
+    // Neck: cords and hollows.
+    let neck = vec![[660.0, 360.0], [748.0, 360.0], [770.0, 440.0], [640.0, 440.0]];
+    cv.fill(&neck, YOMA_SKIN);
+    cv.hatch(&neck, [0.06, 0.03, 0.03, 0.8], 1.2, 5.0, 1.8);
+    cv.stroke(&[[672.0, 372.0], [664.0, 420.0], [652.0, 440.0]], 3.0, 5.0, 2.0, INK);
+    cv.stroke(&[[736.0, 372.0], [744.0, 420.0], [758.0, 440.0]], 3.0, 5.0, 2.0, INK);
+    cv.outline(&neck, 3.5);
+    // Ears: long, torn points.
+    for ear in [vec![[596.0, 120.0], [524.0, 66.0], [530.0, 112.0], [600.0, 210.0]], vec![[812.0, 120.0], [888.0, 62.0], [880.0, 112.0], [808.0, 210.0]]] {
         cv.fill(&ear, YOMA_SKIN);
         cv.outline(&ear, 3.0);
     }
+    // Skull: high brow, hard cheekbones, sunken cheeks, narrow jaw.
+    let head = bez(&[[592.0, 110.0], [596.0, 50.0], [650.0, 10.0], [706.0, 10.0], [762.0, 10.0], [808.0, 50.0], [814.0, 115.0], [822.0, 160.0], [812.0, 200.0], [790.0, 240.0], [776.0, 270.0], [784.0, 320.0], [748.0, 372.0], [736.0, 388.0], [722.0, 394.0], [704.0, 394.0], [684.0, 394.0], [670.0, 388.0], [658.0, 372.0], [626.0, 320.0], [634.0, 270.0], [620.0, 240.0], [598.0, 200.0], [588.0, 160.0], [592.0, 110.0]], 10);
     cv.fill(&head, YOMA_SKIN);
-    cv.hatch(&head, [0.08, 0.05, 0.05, 0.7], 0.7, 6.0, 1.6);
-    let lit = bez(&[[640.0, 60.0], [700.0, 40.0], [770.0, 50.0], [800.0, 90.0], [760.0, 120.0], [700.0, 110.0], [640.0, 60.0]], 8);
-    cv.fill(&lit, [0.5, 0.45, 0.4, 0.7]);
+    cv.hatch(&head, [0.08, 0.05, 0.05, 0.6], 0.7, 7.0, 1.5);
+    // Sunken cheeks and temples (dark hollows), cheekbones catching light.
+    for (cx, rot) in [(646.0f32, 0.18f32), (762.0, -0.18)] {
+        let hollow = ellipse([cx, 270.0], 22.0, 52.0, rot);
+        cv.fill(&hollow, [0.05, 0.03, 0.03, 0.62]);
+        cv.hatch(&hollow, [0.0, 0.0, 0.0, 0.8], 0.4, 4.0, 1.4);
+        cv.fill(&ellipse([cx + 4.0 * rot.signum() * -1.0 + 0.0, 205.0], 24.0, 9.0, -rot), [0.56, 0.5, 0.45, 0.65]);
+        cv.stroke(&[[cx - 30.0 * rot.signum(), 218.0], [cx + 4.0, 236.0], [cx + 12.0 * rot.signum(), 300.0]], 1.0, 3.5, 0.8, INK);
+    }
+    cv.fill(&bez(&[[690.0, 28.0], [718.0, 22.0], [740.0, 30.0], [716.0, 52.0], [690.0, 28.0]], 6), [0.52, 0.47, 0.42, 0.55]);
+    // Veins pulled tight across the forehead.
+    cv.stroke(&bez(&[[640.0, 96.0], [668.0, 78.0], [700.0, 76.0], [720.0, 86.0]], 8), 0.5, 2.0, 0.4, [0.12, 0.05, 0.08, 0.9]);
+    cv.stroke(&bez(&[[784.0, 100.0], [756.0, 80.0], [736.0, 80.0], [724.0, 90.0]], 8), 0.5, 2.0, 0.4, [0.12, 0.05, 0.08, 0.9]);
     cv.outline(&head, 4.0);
-    // Shaggy hair tufts.
-    let hair = bez(&[[555.0, 140.0], [560.0, 30.0], [700.0, -10.0], [820.0, 30.0], [870.0, 60.0], [870.0, 120.0], [855.0, 150.0], [840.0, 110.0], [820.0, 100.0], [800.0, 120.0], [780.0, 90.0], [760.0, 80.0], [740.0, 110.0], [720.0, 80.0], [700.0, 80.0], [680.0, 112.0], [660.0, 84.0], [640.0, 84.0], [620.0, 118.0], [600.0, 96.0], [580.0, 110.0], [555.0, 140.0]], 6);
-    cv.fill(&hair, [0.30, 0.20, 0.12, 1.0]);
-    cv.hatch(&hair, [0.05, 0.03, 0.02, 0.8], 1.3, 5.0, 1.8);
-    cv.outline(&hair, 3.0);
-    // Furrowed brow ridges and burning slit eyes.
-    for (cx, s) in [(650.0f32, 1.0f32), (770.0, -1.0)] {
-        let socket = ellipse([cx, 168.0], 44.0, 24.0, 0.25 * s);
-        cv.fill(&socket, [0.08, 0.04, 0.04, 1.0]);
-        let eye = bez(&[[cx - 36.0, 160.0 + 10.0 * s], [cx - 10.0, 150.0], [cx + 14.0, 152.0], [cx + 36.0, 164.0 - 10.0 * s], [cx + 10.0, 186.0], [cx - 14.0, 186.0], [cx - 36.0, 160.0 + 10.0 * s]], 8);
+    // Deep sockets and burning slit eyes under hard brow ridges.
+    for (cx, s) in [(652.0f32, 1.0f32), (756.0, -1.0)] {
+        let socket = ellipse([cx, 172.0], 40.0, 22.0, 0.32 * s);
+        cv.fill(&socket, [0.06, 0.03, 0.03, 1.0]);
+        let eye = bez(&[[cx - 32.0, 168.0 + 8.0 * s], [cx - 8.0, 158.0], [cx + 12.0, 160.0], [cx + 32.0, 170.0 - 8.0 * s], [cx + 8.0, 182.0], [cx - 12.0, 182.0], [cx - 32.0, 168.0 + 8.0 * s]], 8);
         cv.fill_with(&eye, |x, y| {
-            let d = (((x - cx) / 30.0).powi(2) + ((y - 170.0) / 14.0).powi(2)).sqrt();
-            let k = (1.2 - d).clamp(0.4, 1.0);
+            let d = (((x - cx) / 28.0).powi(2) + ((y - 171.0) / 11.0).powi(2)).sqrt();
+            let k = (1.25 - d).clamp(0.45, 1.0);
             [YOMA_EYE[0] * k + 0.05, YOMA_EYE[1] * k, YOMA_EYE[2] * k, 1.0]
         });
-        cv.fill(&ellipse([cx + 2.0 * s, 169.0], 3.5, 14.0, 0.0), INK);
-        cv.outline(&eye, 2.5);
-        cv.stroke(&[[cx - 50.0 * s, 122.0], [cx - 10.0 * s, 136.0], [cx + 30.0 * s, 152.0]], 2.0, 9.0, 3.0, INK);
+        cv.fill(&ellipse([cx + 2.0 * s, 171.0], 2.6, 11.0, 0.0), INK);
+        cv.outline(&eye, 2.4);
+        cv.stroke(&[[cx - 48.0 * s, 126.0], [cx - 10.0 * s, 142.0], [cx + 34.0 * s, 160.0]], 2.0, 11.0, 3.0, INK);
         for k in 0..3 {
-            let y = 200.0 + k as f32 * 14.0;
-            cv.stroke(&[[cx - 30.0 * s, y], [cx + 10.0 * s, y + 8.0]], 0.5, 2.5, 0.5, [0.1, 0.05, 0.05, 0.9]);
+            let y = 196.0 + k as f32 * 12.0;
+            cv.stroke(&[[cx - 26.0 * s, y], [cx + 14.0 * s, y + 7.0]], 0.4, 2.2, 0.4, [0.1, 0.05, 0.05, 0.9]);
         }
     }
-    // Wrinkled snout and the gaping maw.
-    cv.stroke(&bez(&[[690.0, 150.0], [700.0, 190.0], [712.0, 220.0], [726.0, 232.0]], 8), 1.0, 4.0, 2.0, INK);
-    cv.stroke(&[[690.0, 238.0], [710.0, 244.0], [730.0, 238.0]], 1.0, 3.0, 1.0, INK);
-    let maw = bez(&[[600.0, 265.0], [650.0, 250.0], [770.0, 250.0], [815.0, 262.0], [800.0, 320.0], [760.0, 365.0], [700.0, 368.0], [640.0, 362.0], [610.0, 320.0], [600.0, 265.0]], 10);
-    cv.fill(&maw, [0.10, 0.0, 0.01, 1.0]);
-    cv.fill(&bez(&[[640.0, 330.0], [670.0, 310.0], [740.0, 310.0], [775.0, 330.0], [740.0, 355.0], [680.0, 356.0], [640.0, 330.0]], 8), [0.45, 0.06, 0.08, 1.0]);
+    // Skeletal nose.
+    cv.stroke(&[[706.0, 160.0], [700.0, 214.0], [696.0, 238.0]], 1.0, 4.0, 2.5, INK);
+    cv.fill(&ellipse([690.0, 250.0], 6.0, 3.0, 0.3), INK);
+    cv.fill(&ellipse([720.0, 250.0], 6.0, 3.0, -0.3), INK);
+    // Stretched grin: skin drawn tight toward the ears, jagged fangs.
+    for (x0, x1, y0, y1) in [(625.0f32, 598.0f32, 290.0f32, 258.0f32), (785.0, 812.0, 290.0, 258.0), (630.0, 604.0, 298.0, 286.0), (780.0, 806.0, 298.0, 286.0)] {
+        cv.stroke(&[[x0, y0], [(x0 + x1) * 0.5, (y0 + y1) * 0.5 + 6.0], [x1, y1]], 0.5, 3.0, 0.5, INK);
+    }
+    let maw = bez(&[[625.0, 290.0], [660.0, 274.0], [750.0, 274.0], [785.0, 290.0], [775.0, 340.0], [740.0, 374.0], [704.0, 376.0], [668.0, 374.0], [634.0, 340.0], [625.0, 290.0]], 10);
+    cv.fill(&maw, [0.09, 0.0, 0.01, 1.0]);
+    cv.fill(&bez(&[[650.0, 346.0], [676.0, 328.0], [736.0, 328.0], [762.0, 346.0], [738.0, 366.0], [684.0, 366.0], [650.0, 346.0]], 8), [0.42, 0.05, 0.07, 1.0]);
     for i in 0..9u32 {
         let t = i as f32 / 8.0;
-        let x = 610.0 + 200.0 * t;
-        let top = 256.0 + 10.0 * (2.0 * t - 1.0).powi(2);
-        let l = 34.0 - 14.0 * (2.0 * t - 1.0).abs() + 8.0 * hash(i);
-        let fang = vec![[x - 8.0, top], [x + 8.0, top], [x + 1.0, top + l]];
+        let x = 636.0 + 140.0 * t;
+        let lip = 281.0 - 6.0 * (1.0 - (2.0 * t - 1.0).powi(2));
+        let l = 22.0 + 26.0 * hash(i + 200) + if i % 4 == 2 { 12.0 } else { 0.0 };
+        let lean = (hash(i + 220) - 0.5) * 12.0;
+        let fang = vec![[x - 6.0, lip - 2.0], [x + 6.0, lip - 2.0], [x + lean, lip + l]];
         cv.fill(&fang, BONE);
         cv.outline(&fang, 1.5);
-        let bot = 360.0 - 6.0 * (2.0 * t - 1.0).powi(2);
-        let fang = vec![[x + 6.0, bot], [x + 18.0, bot], [x + 12.0, bot - l * 0.7]];
-        cv.fill(&fang, BONE);
-        cv.outline(&fang, 1.5);
+        if i < 8 {
+            let bx = x + 8.0 + 140.0 / 16.0;
+            let bl = 14.0 + 18.0 * hash(i + 240);
+            let by = 372.0 - 8.0 * (2.0 * t - 1.0).powi(2);
+            let low = vec![[bx - 5.0, by], [bx + 5.0, by], [bx + (hash(i + 260) - 0.5) * 8.0, by - bl]];
+            cv.fill(&low, [0.88, 0.84, 0.74, 1.0]);
+            cv.outline(&low, 1.4);
+        }
     }
     cv.outline(&maw, 3.5);
-    // Taloned hand reaching across the left of the panel.
-    let arm = bez(&[[560.0, 420.0], [520.0, 360.0], [460.0, 320.0], [400.0, 300.0], [390.0, 260.0], [430.0, 240.0], [470.0, 250.0], [520.0, 270.0], [590.0, 330.0], [640.0, 420.0]], 10);
+    // Fringe: ragged strands hanging over the brow.
+    for i in 0..11u32 {
+        let t = i as f32 / 10.0;
+        let x = 604.0 + 200.0 * t;
+        let root = [x, 40.0 + 30.0 * (2.0 * t - 1.0).powi(2) + 14.0];
+        let len = 54.0 + 70.0 * hash(i + 300);
+        let sway = (hash(i + 320) - 0.5) * 60.0;
+        let path = bez(&[root, [root[0] + sway * 0.2, root[1] + len * 0.35], [root[0] + sway * 0.7, root[1] + len * 0.7], [root[0] + sway, root[1] + len]], 8);
+        let wdt = 24.0 + 8.0 * hash(i + 340);
+        cv.fill(&stroke_poly(&path, wdt + 5.0, wdt * 0.55 + 5.0, 2.0), INK);
+        cv.fill(&stroke_poly(&path, wdt, wdt * 0.5, 0.8), hair_col);
+        cv.stroke(&path[1..7], 0.4, 1.8, 0.3, [0.5, 0.42, 0.34, 0.8]);
+    }
+    // Heavy forearm and palm, wrist bones standing out.
+    let arm = stroke_poly(&[[640.0, 450.0], [580.0, 392.0], [510.0, 330.0], [452.0, 282.0]], 130.0, 112.0, 86.0);
     cv.fill(&arm, YOMA_SKIN);
     cv.hatch(&arm, [0.06, 0.03, 0.03, 0.8], -0.5, 6.0, 1.8);
+    for off in [-26.0f32, 4.0, 30.0] {
+        cv.stroke(&[[610.0 + off * 0.7, 425.0 + off * 0.7], [540.0 + off * 0.5, 360.0 - off * 0.2], [478.0, 304.0 + off * 0.3]], 1.0, 3.0, 1.0, INK);
+    }
     cv.outline(&arm, 3.5);
-    for (i, (bx, by, tx, ty)) in [(400.0f32, 262.0f32, 150.0f32, 120.0f32), (392.0, 280.0, 120.0, 230.0), (400.0, 298.0, 150.0, 330.0), (420.0, 306.0, 240.0, 390.0), (440.0, 246.0, 300.0, 60.0)].into_iter().enumerate() {
-        let mid = [(bx + tx) * 0.5 + 10.0, (by + ty) * 0.5 - 30.0];
-        let finger = bez(&[[bx, by], mid, mid, [tx, ty]], 12);
-        cv.stroke(&finger, 26.0 - i as f32, 18.0, 6.0, YOMA_SKIN);
-        let k = finger.len() - 4;
-        let nail = bez(&[finger[k], [tx + (tx - bx) * 0.08, ty + (ty - by) * 0.08 - 6.0], [tx + (tx - bx) * 0.14, ty + (ty - by) * 0.14], [tx + (tx - bx) * 0.22, ty + (ty - by) * 0.22 + 4.0]], 10);
-        cv.stroke(&nail, 9.0, 6.0, 0.5, [0.12, 0.10, 0.10, 1.0]);
-        cv.stroke(&finger, 0.5, 3.0, 1.0, INK);
-        for j in [0.45f32, 0.7] {
-            let p = finger[(j * finger.len() as f32) as usize];
-            cv.stroke(&[[p[0] - 6.0, p[1] - 5.0], [p[0] + 6.0, p[1] + 5.0]], 0.5, 2.0, 0.5, INK);
-        }
+    let palm = ellipse([430.0, 252.0], 76.0, 66.0, -0.55);
+    cv.fill(&palm, YOMA_SKIN);
+    cv.hatch(&palm, [0.06, 0.03, 0.03, 0.7], 0.5, 6.0, 1.6);
+    cv.outline(&palm, 3.5);
+    let deg = std::f32::consts::PI / 180.0;
+    // Thumb (short), then the four long fingers back to front.
+    clawed_finger(&mut cv, [440.0, 300.0], 118.0 * deg, [40.0, 32.0, 26.0], -0.30, 34.0);
+    for (base, ang, sc, w) in [([392.0f32, 214.0f32], 212.0f32, 1.0f32, 38.0f32), ([380.0, 246.0], 190.0, 1.12, 41.0), ([386.0, 278.0], 168.0, 1.04, 40.0), ([404.0, 304.0], 146.0, 0.86, 35.0)] {
+        clawed_finger(&mut cv, base, ang * deg, [66.0 * sc, 54.0 * sc, 44.0 * sc], -0.30, w);
     }
     cv.clip(&frame);
     cv.outline(&frame, 9.0);
@@ -513,29 +637,65 @@ pub fn yoma_claw(px_w: u32) -> Canvas {
 /// Design size of the crit silhouette (square).
 pub const CRIT_W: f32 = 600.0;
 
-/// SOLID crit: a Claymore in ink silhouette at the end of a cut, cape
-/// flaring, greatsword swept out, bone rim light along the edges.
+/// SOLID crit: a Claymore in ink silhouette lunging along a diagonal, weight
+/// on the front leg, greatsword swept up-right at the end of a cut, a
+/// tattered cape streaming back behind her, bone rim light on every edge.
 pub fn crit_slash(px_w: u32) -> Canvas {
     let mut cv = Canvas::new(px_w, px_w, CRIT_W);
-    let figure: Vec<Vec<P>> = vec![
-        bez(&[[300.0, 200.0], [220.0, 260.0], [120.0, 300.0], [40.0, 330.0], [120.0, 360.0], [150.0, 400.0], [200.0, 470.0], [240.0, 420.0], [280.0, 360.0], [320.0, 260.0]], 10),
-        bez(&[[300.0, 120.0], [320.0, 90.0], [350.0, 90.0], [360.0, 120.0], [366.0, 150.0], [350.0, 170.0], [345.0, 180.0], [390.0, 190.0], [400.0, 220.0], [390.0, 300.0], [380.0, 330.0], [450.0, 400.0], [500.0, 520.0], [470.0, 530.0], [420.0, 430.0], [370.0, 390.0], [340.0, 380.0], [300.0, 440.0], [240.0, 540.0], [210.0, 530.0], [260.0, 420.0], [300.0, 350.0], [300.0, 300.0], [290.0, 220.0], [300.0, 180.0], [310.0, 170.0], [296.0, 150.0], [300.0, 120.0]], 8),
-        bez(&[[296.0, 130.0], [290.0, 80.0], [330.0, 70.0], [360.0, 80.0], [376.0, 100.0], [372.0, 150.0], [360.0, 160.0], [350.0, 120.0], [320.0, 110.0], [296.0, 130.0]], 8),
-        bez(&[[330.0, 185.0], [360.0, 170.0], [410.0, 175.0], [420.0, 210.0], [400.0, 222.0], [370.0, 210.0], [330.0, 200.0]], 8),
-        vec![[390.0, 200.0], [470.0, 230.0], [480.0, 250.0], [400.0, 232.0]],
-        vec![[470.0, 228.0], [600.0, 150.0], [606.0, 158.0], [482.0, 252.0]],
-        vec![[455.0, 215.0], [470.0, 210.0], [500.0, 262.0], [486.0, 268.0]],
-    ];
+    let limb = |pts: &[P], a: f32, b: f32, c: f32| stroke_poly(pts, a, b, c);
+    // Cape: flows back along the diagonal, ragged hem, two torn tails.
+    let mut cape = bez(&[[338.0, 188.0], [290.0, 166.0], [200.0, 188.0], [110.0, 236.0]], 12);
+    cape.extend([[92.0, 262.0], [120.0, 286.0], [80.0, 314.0], [130.0, 336.0], [100.0, 372.0], [160.0, 368.0], [146.0, 424.0], [198.0, 380.0], [214.0, 436.0], [240.0, 372.0], [276.0, 352.0], [290.0, 300.0], [304.0, 248.0], [322.0, 222.0]]);
+    let mut figure: Vec<Vec<P>> = vec![cape];
+    // Torso leaning into the lunge, pauldron over the sword shoulder.
+    figure.push(vec![[322.0, 178.0], [378.0, 186.0], [374.0, 228.0], [332.0, 292.0], [272.0, 308.0], [262.0, 262.0], [296.0, 214.0]]);
+    figure.push(ellipse([356.0, 192.0], 40.0, 20.0, 0.38));
+    // Head thrust forward, bob blown back.
+    figure.push(ellipse([360.0, 148.0], 26.0, 31.0, -0.32));
+    figure.push(vec![[334.0, 134.0], [338.0, 108.0], [372.0, 102.0], [394.0, 122.0], [396.0, 154.0], [386.0, 170.0], [376.0, 146.0], [350.0, 140.0]]);
+    figure.push(vec![[336.0, 120.0], [300.0, 126.0], [280.0, 154.0], [310.0, 146.0], [338.0, 152.0]]);
+    // Front leg: deep bend, knee forward, weight on the planted foot.
+    figure.push(limb(&[[286.0, 300.0], [344.0, 324.0], [394.0, 366.0]], 48.0, 44.0, 36.0));
+    figure.push(limb(&[[394.0, 366.0], [392.0, 420.0], [404.0, 462.0]], 38.0, 28.0, 20.0));
+    figure.push(vec![[394.0, 454.0], [446.0, 468.0], [450.0, 486.0], [386.0, 486.0]]);
+    // Back leg: driving off, trailing low and straight.
+    figure.push(limb(&[[264.0, 304.0], [206.0, 352.0], [150.0, 398.0]], 44.0, 34.0, 28.0));
+    figure.push(limb(&[[150.0, 398.0], [100.0, 430.0], [50.0, 452.0]], 28.0, 20.0, 15.0));
+    figure.push(vec![[56.0, 440.0], [22.0, 448.0], [26.0, 468.0], [66.0, 462.0]]);
+    // Off arm trailing for balance; sword arm driving up the diagonal.
+    figure.push(limb(&[[322.0, 208.0], [272.0, 238.0], [236.0, 290.0]], 24.0, 20.0, 14.0));
+    figure.push(limb(&[[366.0, 198.0], [424.0, 180.0], [464.0, 132.0]], 30.0, 24.0, 18.0));
+    figure.push(ellipse([468.0, 128.0], 15.0, 15.0, 0.0));
+    // Greatsword up the diagonal: long tapering blade, cross guard, grip.
+    let d = [0.7071f32, -0.7071];
+    let n = [0.7071f32, 0.7071];
+    let at = |t: f32, o: f32| -> P { [470.0 + d[0] * t + n[0] * o, 124.0 + d[1] * t + n[1] * o] };
+    figure.push(vec![at(8.0, -8.0), at(150.0, -6.0), at(190.0, 0.0), at(150.0, 6.0), at(8.0, 8.0)]);
+    figure.push(vec![at(4.0, -30.0), at(14.0, -30.0), at(14.0, 30.0), at(4.0, 30.0)]);
+    figure.push(vec![at(-34.0, -5.0), at(4.0, -5.0), at(4.0, 5.0), at(-34.0, 5.0)]);
     for f in &figure {
         cv.ring(f, 12.0, [0.0, 0.0, 0.0, 0.8]);
     }
     for f in &figure {
-        cv.ring(f, 6.0, BONE);
+        cv.ring(f, 5.0, BONE);
     }
     for f in &figure {
         cv.fill(f, [0.02, 0.0, 0.0, 1.0]);
     }
-    cv.stroke(&[[480.0, 236.0], [598.0, 158.0]], 1.0, 4.0, 0.5, [1.0, 1.0, 1.0, 1.0]);
+    // Cape folds: rim-lit creases streaming back from the shoulders.
+    for (i, f) in [
+        [[332.0, 200.0], [262.0, 226.0], [196.0, 286.0], [126.0, 346.0]],
+        [[322.0, 212.0], [268.0, 262.0], [226.0, 330.0], [204.0, 410.0]],
+        [[316.0, 228.0], [286.0, 280.0], [262.0, 330.0], [242.0, 372.0]],
+        [[336.0, 192.0], [250.0, 196.0], [170.0, 226.0], [110.0, 262.0]],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cv.stroke(&bez(&f, 12), 0.2, 2.4 - 0.2 * i as f32, 0.2, [0.96, 0.94, 0.88, 0.75]);
+    }
+    // Edge light on the blade, a glint at the guard.
+    cv.stroke(&[at(14.0, -2.0), at(180.0, 0.0)], 1.0, 3.0, 0.4, [1.0, 1.0, 1.0, 1.0]);
     cv
 }
 
@@ -562,19 +722,106 @@ pub fn panel_flash(px_w: u32) -> Canvas {
     cv
 }
 
-/// Every cut-in texture: (key, width, height, RGBA8).
-pub fn bake_all() -> Vec<(&'static str, u32, u32, Vec<u8>)> {
-    [
-        (FLASH_ART, clare_flash(960)),
-        (CLAW_ART, yoma_claw(960)),
-        (CRIT_ART, crit_slash(480)),
-        (SLASH_ART, slash_streak(800)),
-        (PANEL_FLASH, panel_flash(250)),
-    ]
-    .into_iter()
-    .map(|(key, cv)| {
-        let px = cv.rgba8();
-        (key, cv.w, cv.h, px)
-    })
-    .collect()
+type Job = (&'static str, fn() -> Canvas);
+/// Cut-in textures in the order they are needed (FLASH first).
+const JOBS: [Job; 5] = [
+    (FLASH_ART, || clare_flash(960)),
+    (CLAW_ART, || yoma_claw(960)),
+    (CRIT_ART, || crit_slash(480)),
+    (SLASH_ART, || slash_streak(800)),
+    (PANEL_FLASH, || panel_flash(250)),
+];
+
+/// One baked texture: (key, width, height, RGBA8).
+pub type Baked = (&'static str, u32, u32, Vec<u8>);
+
+fn bake_job(job: &Job) -> Baked {
+    let cv = (job.1)();
+    let px = cv.rgba8();
+    (job.0, cv.w, cv.h, px)
+}
+
+/// Every cut-in texture, baked on the calling thread (tests, tools).
+pub fn bake_all() -> Vec<Baked> {
+    JOBS.iter().map(bake_job).collect()
+}
+
+/// Off-the-startup-path bake. Native: a background thread sends each
+/// texture as it finishes. Wasm has no threads, so it bakes one texture per
+/// poll after a short warm-up, spreading the cost over later frames.
+pub struct Bake {
+    #[cfg(not(target_arch = "wasm32"))]
+    rx: std::sync::mpsc::Receiver<Baked>,
+    #[cfg(target_arch = "wasm32")]
+    next: usize,
+    #[cfg(target_arch = "wasm32")]
+    warmup: u32,
+    done: bool,
+}
+
+/// Frames the wasm build waits before it starts baking.
+#[cfg(target_arch = "wasm32")]
+const WASM_WARMUP: u32 = 120;
+
+impl Bake {
+    /// Start baking; returns immediately.
+    pub fn start() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            // No thread (spawn failure) just means no art: draws skip missing keys.
+            let _ = std::thread::Builder::new().name("inkart-bake".into()).spawn(move || {
+                for job in JOBS.iter() {
+                    if tx.send(bake_job(job)).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self { rx, done: false }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self { next: 0, warmup: WASM_WARMUP, done: false }
+        }
+    }
+
+    /// Textures that finished since the last poll.
+    pub fn poll(&mut self) -> Vec<Baked> {
+        let mut out = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        loop {
+            match self.rx.try_recv() {
+                Ok(b) => out.push(b),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.done = true;
+                    break;
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.warmup > 0 {
+                self.warmup -= 1;
+            } else if self.next < JOBS.len() {
+                out.push(bake_job(&JOBS[self.next]));
+                self.next += 1;
+            }
+            self.done = self.next >= JOBS.len();
+        }
+        out
+    }
+
+    /// Every texture has been handed out.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+}
+
+/// Ring outline polygon (constant width) for fill_in.
+fn stroke_ring(pts: &[P], wdt: f32) -> Vec<P> {
+    let mut p = pts.to_vec();
+    p.push(pts[0]);
+    p.push(pts[1 % pts.len()]);
+    stroke_poly(&p, wdt, wdt, wdt)
 }

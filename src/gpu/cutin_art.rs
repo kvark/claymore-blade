@@ -7,7 +7,10 @@ use crate::game::beats::CutInKind;
 use crate::inkart;
 
 /// Panel height as a fraction of the screen.
-pub(crate) const ART_PANEL_H: f32 = 0.40;
+pub(crate) const ART_PANEL_H: f32 = 0.37;
+/// Bottom of the turn-order strip (plate y + height in chrome::draw_turn_queue)
+/// plus a gap for the impact punch; the panel never rises above it.
+pub(crate) const TURN_STRIP_BOTTOM: f32 = 0.150;
 /// Seconds the slash streak takes to wipe across the panel.
 pub(crate) const SLASH_WIPE: f32 = 0.08;
 /// Seconds the contact hit (panel punch, shake, flash frame) takes to decay.
@@ -23,7 +26,8 @@ pub(crate) fn art_panel(elapsed: f32, ramp_in: f32, strength: f32, focus_y: f32,
     let ph = ART_PANEL_H;
     let pw = (ph * h * inkart::PANEL_W / inkart::PANEL_H / w.max(1.0)).min(0.96);
     let y = if focus_y > 0.5 {
-        crate::game::beats::LETTERBOX_H + ART_MARGIN
+        // Below the turn-order strip so it never clips the panel (Clare's hair).
+        (crate::game::beats::LETTERBOX_H + ART_MARGIN).max(TURN_STRIP_BOTTOM + 0.01)
     } else {
         (panel_top - ph - ART_MARGIN).max(0.0)
     };
@@ -57,8 +61,9 @@ impl Renderer {
         w: f32,
         h: f32,
     ) {
-        if std::env::var("CLAYMORE_NO_ART").is_ok() { return; } // DEBUG-SHOT
         self.draw_crit_art(rc, game, w, h);
+        // Baked off the startup path: skip a cut-in until its texture lands.
+        let ready = |k: &str| self.images.contains_key(k);
         let (Some(cut), Some(combat)) = (game.cutin.as_ref(), game.combat.as_ref()) else {
             return;
         };
@@ -70,6 +75,13 @@ impl Renderer {
         let Some(u) = combat.units.iter().find(|u| u.id == cut.unit_id) else {
             return;
         };
+        let key = match cut.kind {
+            CutInKind::Flash => inkart::FLASH_ART,
+            CutInKind::Claw => inkart::CLAW_ART,
+        };
+        if !ready(key) || !ready(inkart::SLASH_ART) || !ready(inkart::PANEL_FLASH) {
+            return;
+        }
         let focus = game.hex_screen(core_hex(u));
         let panel_top = hud::combat_bar().wait.y - 0.03;
         let (rin, _) = cut.kind.ramps();
@@ -122,8 +134,27 @@ impl Renderer {
         }
     }
 
-    /// SOLID crit: the slash silhouette punches in over the blood splash on
+    /// Upload any cut-in textures the background bake finished (call once
+    /// per frame before render; cheap when nothing is pending).
+    pub fn poll_art(&mut self, context: &gpu::Context) {
+        let Some(bake) = self.ink_bake.as_mut() else {
+            return;
+        };
+        for (key, w, h, px) in bake.poll() {
+            self.images.insert(key.into(), super::util::upload_rgba(context, key, w, h, &px));
+        }
+        if bake.done() {
+            self.ink_bake = None;
+        }
+    }
+
+    /// Crit art: the slash silhouette punches in over the blood splash on
     /// the impact frame and settles over the next two held frames.
+    ///
+    /// It follows fx.splash, which fires for every SOLID hit *and* for
+    /// every kill (the death event splashes with kill = true, a kill is
+    /// always the crit tier). That is intended: a killing blow gets the
+    /// same silhouette cut as a SOLID, so there is one crit read.
     fn draw_crit_art(
         &self,
         rc: &mut impl gpu::traits::RenderPipelineEncoder<BufferPiece = gpu::BufferPiece>,
@@ -134,19 +165,41 @@ impl Renderer {
         let Some(s) = game.fx.splash else {
             return;
         };
+        if !self.images.contains_key(inkart::CRIT_ART) || !self.images.contains_key(inkart::SLASH_ART) {
+            return;
+        }
         let f = s.frame() as f32;
-        let size = 0.46 * [1.12, 1.0, 0.97][f as usize % 3];
-        let a = 1.0 - 0.25 * f;
-        let aspect = h / w.max(1.0);
-        let pos = [s.x - size * aspect * 0.55, s.y - size * 0.62, size * aspect, size];
+        let (pos, a) = crit_art_rect(s.x, s.frame(), w, h);
         self.blit_uv(rc, self.tex(inkart::CRIT_ART), self.sampler, pos, [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, a]);
+        // A short hairline streak across the contact point (frames 0-1 only):
+        // thin enough that the bodies stay readable under it.
         if f < 2.0 {
-            let sw = size * aspect * 1.5;
-            let sh = sw * 0.5 / aspect;
+            let aspect = h / w.max(1.0);
+            let sw = CRIT_STREAK_W;
+            let sh = sw * 0.5 / aspect * 0.5;
             let p = if f == 0.0 { 0.6 } else { 1.0 };
-            self.blit_uv(rc, self.tex(inkart::SLASH_ART), self.sampler, [s.x - sw * 0.5, s.y - sh * 0.5, sw * p, sh], [0.0, 0.0, p, 1.0], [1.0, 0.96, 0.92, a]);
+            self.blit_uv(rc, self.tex(inkart::SLASH_ART), self.sampler, [s.x - sw * 0.5, s.y - sh * 0.5, sw * p, sh], [0.0, 0.0, p, 1.0], [1.0, 0.96, 0.92, 0.7 * a]);
         }
     }
+}
+
+/// Crit silhouette height (fraction of the screen): small enough that it
+/// never covers the fighters at the contact point.
+pub(crate) const CRIT_ART_H: f32 = 0.30;
+/// Hairline streak width (fraction of screen width).
+pub(crate) const CRIT_STREAK_W: f32 = 0.20;
+
+/// Where the crit silhouette sits, [x, y, w, h] normalized, and its alpha
+/// for a splash frame at (hit_x, ..): in the top corner away from the hit
+/// (so it points its blade across the board), sliding in from the edge on
+/// the impact frame. It stays clear of the hit point and the turn strip.
+pub(crate) fn crit_art_rect(hit_x: f32, frame: u32, w: f32, h: f32) -> ([f32; 4], f32) {
+    let ph = CRIT_ART_H;
+    let pw = ph * h / w.max(1.0);
+    let slide = [0.03, 0.01, 0.0][(frame as usize).min(2)];
+    let alpha = [1.0, 0.85, 0.6][(frame as usize).min(2)];
+    let x = if hit_x > 0.5 { 0.015 - slide } else { 1.0 - pw - 0.015 + slide };
+    ([x, 0.09, pw, ph], alpha)
 }
 
 #[cfg(test)]
@@ -162,11 +215,53 @@ mod tests {
         let (held, a1) = art_panel(0.15, 0.1, 1.0, 0.7, top, w, h);
         assert!(held[0] > 0.0 && held[0] + held[2] < 1.0, "fully on screen: {held:?}");
         assert_eq!(a1, 1.0);
-        assert!(held[1] + held[3] < 0.5, "focus low -> panel up top");
+        assert!(held[1] + held[3] < 0.55, "focus low -> panel up top");
         let (low, _) = art_panel(0.15, 0.1, 1.0, 0.3, top, w, h);
         assert!(low[1] > 0.3 && low[1] + low[3] <= top, "focus high -> panel above the bar: {low:?}");
         let (out, a2) = art_panel(0.5, 0.1, 0.3, 0.7, top, w, h);
         assert!(out[0] > held[0] && a2 < 0.5, "exits right while fading");
+    }
+
+    #[test]
+    fn flash_panel_clears_the_turn_strip() {
+        for (el, k) in [(0.0, 0.0), (0.1, 1.0), (0.3, 1.0), (0.6, 0.4)] {
+            let (r, _) = art_panel(el, 0.1, k, 0.7, 0.8, 1280.0, 800.0);
+            assert!(r[1] >= TURN_STRIP_BOTTOM, "panel top {} under the strip", r[1]);
+            // The 5% contact punch grows it up by half that again.
+            assert!(r[1] - r[3] * 0.025 >= TURN_STRIP_BOTTOM, "punch stays clear too");
+            assert!(r[1] + r[3] <= 0.8, "above the action bar");
+        }
+    }
+
+    #[test]
+    fn solid_and_kill_both_raise_the_splash_the_crit_art_follows() {
+        // The crit art follows fx.splash; check who raises it.
+        let mut fx = crate::fx::Fx::default();
+        fx.emit_outcome(0.5, 0.5, "solid", 14);
+        assert!(fx.splash.is_some_and(|s| !s.kill), "SOLID splashes");
+        let mut fx = crate::fx::Fx::default();
+        fx.emit_hit(0.5, 0.5, 14, "death");
+        fx.emit_outcome(0.5, 0.48, "solid", 14);
+        assert!(fx.splash.is_some_and(|s| s.kill), "a kill splashes too");
+        let mut fx = crate::fx::Fx::default();
+        for kind in ["miss", "glance", "blocked"] {
+            fx.emit_outcome(0.5, 0.5, kind, 0);
+        }
+        assert!(fx.splash.is_none(), "weaker outcomes never");
+    }
+
+    #[test]
+    fn crit_silhouette_stays_in_a_corner_clear_of_the_hit() {
+        let (w, h) = (1280.0, 800.0);
+        for (hit_x, hit_y) in [(0.2f32, 0.5f32), (0.5, 0.5), (0.8, 0.5), (0.3, 0.3), (0.7, 0.45)] {
+            for f in 0..3 {
+                let (r, a) = crit_art_rect(hit_x, f, w, h);
+                assert!(a > 0.0 && r[3] <= 0.31, "small: {r:?}");
+                let inside = hit_x >= r[0] && hit_x <= r[0] + r[2] && hit_y >= r[1] && hit_y <= r[1] + r[3];
+                assert!(!inside, "covers the hit at ({hit_x},{hit_y}) frame {f}: {r:?}");
+                assert!(r[0] + r[2] > 0.0 && r[0] < 1.0, "on screen");
+            }
+        }
     }
 
     #[test]
@@ -201,5 +296,16 @@ mod tests {
             k
         }).collect();
         assert_eq!(keys.len(), 5);
+        // Background bake hands every texture over.
+        let mut bake = inkart::Bake::start();
+        let mut got = 0;
+        for _ in 0..600 {
+            got += bake.poll().len();
+            if bake.done() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(got, 5);
     }
 }

@@ -236,6 +236,44 @@ impl Builder {
     }
 }
 
+impl Builder {
+    /// Flat drooping feather from root along yaw a: len long, at most about
+    /// w wide, its spine sagging towards the tip; emitted double-sided so it
+    /// reads at every camera yaw.
+    fn spray(&mut self, root: [f32; 3], a: f32, len: f32, w: f32, seed: u32) {
+        let (ca, sa) = (a.cos(), a.sin());
+        let seg = 4;
+        let droop = 0.06 + 0.08 * h(seed);
+        let spine = |t: f32| {
+            let r = len * t;
+            [root[0] + r * ca, root[1] - 0.12 * t - droop * t * t, root[2] + r * sa]
+        };
+        let half = |t: f32| w * (0.35 + 1.4 * t) * (1.0 - t).powf(0.7);
+        // Side vector in the ground plane, across the spray.
+        let side = [-sa, 0.0, ca];
+        let mut prev: Option<([f32; 3], [f32; 3])> = None;
+        for k in 0..=seg {
+            let t = k as f32 / seg as f32;
+            let c = spine(t);
+            let hw = half(t);
+            let l = [c[0] + side[0] * hw, c[1], c[2] + side[2] * hw];
+            let r = [c[0] - side[0] * hw, c[1], c[2] - side[2] * hw];
+            if let Some((pl, pr)) = prev {
+                let mid = [(pl[0] + r[0]) * 0.5, (pl[1] + r[1]) * 0.5, (pl[2] + r[2]) * 0.5];
+                for dy in [-1.0f32, 1.0] {
+                    let inside = [mid[0], mid[1] + dy, mid[2]];
+                    if k < seg {
+                        self.quad(pl, pr, r, l, inside);
+                    } else {
+                        self.tri(pl, pr, c, inside);
+                    }
+                }
+            }
+            prev = Some((l, r));
+        }
+    }
+}
+
 fn column(b: &mut Builder) {
     // Square plinth, a fluted shaft that tapers and snaps off, a fallen drum.
     b.boxy([0.0, 0.12, 0.0], [0.42, 0.12, 0.42], 0.2, 0.0);
@@ -260,26 +298,21 @@ fn arch(b: &mut Builder) {
         }
         let a = std::f32::consts::PI * (1.0 - (i as f32 + 0.5) / n as f32);
         let c = [0.75 * a.cos(), 2.15 + 0.75 * a.sin(), 0.0];
+        let start = b.v.len();
         b.boxy(c, [0.14, 0.2, 0.22], 0.0, 0.0);
-        // Rotate each voussoir by hand: re-emit as a tilted box about z.
-        let last = b.v.len();
-        let (s, co) = (a - std::f32::consts::FRAC_PI_2).sin_cos();
-        for (p, nrm) in &mut b.v[last - 36..last] {
-            let (x, y) = (p[0] - c[0], p[1] - c[1]);
-            *p = [c[0] + x * co - y * s, c[1] + x * s + y * co, p[2]];
-            let (nx, ny) = (nrm[0], nrm[1]);
-            *nrm = [nx * co - ny * s, nx * s + ny * co, nrm[2]];
-        }
+        // Turn each voussoir to face the arch centre.
+        rot_z_from(b, start, c, a - std::f32::consts::FRAC_PI_2);
     }
     b.boxy([1.1, 0.12, 0.5], [0.2, 0.12, 0.15], 0.6, 0.3);
     b.boxy([0.9, 0.1, -0.45], [0.16, 0.1, 0.14], 1.2, -0.2);
 }
 
-/// Rotate the last `n` vertices about the z axis through `c`.
-fn rot_z_last(b: &mut Builder, n: usize, c: [f32; 3], angle: f32) {
-    let last = b.v.len();
+/// Rotate every vertex emitted since index start about the z axis through
+/// c. Callers record start before building the piece, so the rotated range
+/// always matches what was actually emitted.
+fn rot_z_from(b: &mut Builder, start: usize, c: [f32; 3], angle: f32) {
     let (s, co) = angle.sin_cos();
-    for (p, nrm) in &mut b.v[last - n..last] {
+    for (p, nrm) in &mut b.v[start..] {
         let (x, y) = (p[0] - c[0], p[1] - c[1]);
         *p = [c[0] + x * co - y * s, c[1] + x * s + y * co, p[2]];
         let (nx, ny) = (nrm[0], nrm[1]);
@@ -312,8 +345,9 @@ fn wall(b: &mut Builder) {
     for i in 0..5 {
         let a = std::f32::consts::PI * (1.0 - (i as f32 + 0.5) / 5.0);
         let c = [wc[0] + wr * a.cos(), wc[1] + wr * a.sin(), 0.0];
+        let start = b.v.len();
         b.boxy(c, [0.07, 0.11, 0.21], 0.0, 0.0);
-        rot_z_last(b, 36, c, a - std::f32::consts::FRAC_PI_2);
+        rot_z_from(b, start, c, a - std::f32::consts::FRAC_PI_2);
     }
     // Merlons on the parapet that still stands.
     for i in 0..3 {
@@ -365,15 +399,17 @@ fn trunk(b: &mut Builder) {
 }
 
 fn canopy(b: &mut Builder) {
-    // Sparse high canopy: a few thin, flat sprays at the very top of the
-    // trunk, so the trunks (not leaf blobs) carry the forest read.
-    let clumps = [
-        ([0.08, 4.45, 0.03], [0.5, 0.2, 0.45]),
-        ([0.45, 4.1, 0.2], [0.38, 0.14, 0.32]),
-        ([-0.35, 4.25, -0.18], [0.36, 0.14, 0.3]),
-    ];
-    for (i, (c, r)) in clumps.iter().enumerate() {
-        b.blob(*c, *r, 200 + i as u32 * 17);
+    // C1 forest crowns: short, thin fir boughs stepped up the top of the
+    // trunk, each sloping down and out, shortest at the tip, so the crown
+    // reads as a narrow conifer spire dissolving into the mist rather than
+    // a leaf clump (or a palm fan).
+    let n = 8u32;
+    for i in 0..n {
+        let k = i as f32 / (n - 1) as f32;
+        let a = i as f32 * 2.4 + 0.5 * h(600 + i);
+        let y0 = 3.75 + 0.75 * k;
+        let len = 0.72 - 0.42 * k + 0.12 * h(620 + i);
+        b.spray([0.03 + 0.03 * a.cos(), y0, 0.02 + 0.03 * a.sin()], a, len, 0.075, 640 + i);
     }
 }
 
@@ -612,7 +648,7 @@ mod tests {
             .fold(0.0, f32::max);
         assert!(shaft < 0.14, "slender shaft {shaft}");
         let (lo, _) = span(Prop::Canopy);
-        assert!(lo > 3.6, "canopy sits high {lo}");
+        assert!(lo > 3.4, "canopy sits high {lo}");
         assert!(k.ranges[Prop::Canopy.index()].1 < 400, "sparse canopy");
         for p in PROPS {
             assert!((prop_top(p) - span(p).1).abs() < 1e-5);
