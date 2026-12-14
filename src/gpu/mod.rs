@@ -215,6 +215,8 @@ pub struct Renderer {
     /// Terrain kit props (crate::terrain): one buffer, per-prop ranges.
     kit: gpu::Buffer,
     kit_ranges: [(u32, u32); crate::terrain::PROPS.len()],
+    /// Inked portraits baking in the background (crate::portrait_art).
+    portraits: portrait_art::PortraitArt,
 }
 
 mod util;
@@ -230,6 +232,7 @@ pub(crate) use combat_ui::unit_card;
 #[cfg(test)]
 pub(crate) use combat_ui::queue_ids;
 mod panels;
+mod portrait_art;
 mod blit;
 mod backdrop;
 mod cutin_art;

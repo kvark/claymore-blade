@@ -63,6 +63,9 @@ impl Renderer {
         };
         self.blit(&mut rc, self.tex(art), [0.0, 0.0, 1.0, 1.0], [0.45, 0.42, 0.38, 1.0]);
         self.rect(&mut rc, [0.0, 0.0, 1.0, 1.0], [0.04, 0.03, 0.02, 0.55]);
+        if let Some(scene) = game.scene.as_ref() {
+            self.draw_scene_busts(&mut rc, scene, game.fx.time, w, h);
+        }
         // Same C2/C4 ink as the result screen; the art stays as it was.
         self.ink_plate(&mut rc, chrome::SCENE_PLATE, w, h);
         if let Some(scene) = game.scene.as_ref() {

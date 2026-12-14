@@ -621,7 +621,7 @@ pub static ENEMIES: &[UnitTemplate] = &[
         "Jointed",
         0,
         Side::Enemy,
-        "sprites/yoma.png",
+        crate::portrait_art::LONG_YOMA_KEY,
         "sprites/yoma.png",
         Stats {
             s: 8,

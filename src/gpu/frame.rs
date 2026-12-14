@@ -179,6 +179,7 @@ impl Renderer {
             context.destroy_texture_view(t.view);
             context.destroy_texture(t.texture);
         }
+        self.portraits.destroy(context);
         context.destroy_sampler(self.sampler);
         context.destroy_sampler(self.pixel);
         context.destroy_buffer(self.prism);

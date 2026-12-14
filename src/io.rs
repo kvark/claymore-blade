@@ -33,6 +33,11 @@ pub fn read_bytes(rel: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn load_rgba(rel: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    // Procedural portraits have no file: an ink-dark stand-in holds the key
+    // until the background bake (crate::portrait_art) replaces it.
+    if rel.starts_with("portrait/") {
+        return Ok((2, 2, [10, 8, 9, 255].repeat(4)));
+    }
     let bytes = read_bytes(rel)?;
     let img = image::load_from_memory(&bytes).map_err(|e| format!("{rel}: {e}"))?;
     let max = if rel.ends_with(".png") { 256 } else { 1024 };

@@ -255,6 +255,7 @@ impl App {
         if renderer.is_zero_screen() {
             return;
         }
+        renderer.poll_portraits(context);
         let frame = surface.acquire_frame();
         encoder.start();
         encoder.init_texture(frame.texture());
