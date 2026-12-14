@@ -450,6 +450,10 @@ pub const FLASH_KEYLINE_H: f32 = 0.0025;
 pub const FLASH_STREAK: [f32; 3] = FLASH_SILVER;
 /// FLASH cut-in caption.
 pub const FLASH_CAPTION: &str = "QUICKSWORD";
+/// Left edge and top of the "YOMA REACHES" caption: right of the claw
+/// cut-in panel (which ends near x = 0.80), clear of the panel and the
+/// yoma's mouth it used to sit on at (0.50, 0.72).
+pub const YOMA_CAPTION: [f32; 2] = [0.815, 0.60];
 
 fn hash(i: u32) -> f32 {
     let mut x = i.wrapping_mul(0x9E37_79B9).wrapping_add(0x7F4A_7C15);
