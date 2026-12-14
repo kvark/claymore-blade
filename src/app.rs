@@ -243,6 +243,10 @@ impl ApplicationHandler for App {
 
 impl App {
     fn redraw(&mut self) {
+        // Inked portraits bake in the background; upload whatever finished.
+        if let (Some(context), Some(renderer)) = (self.context.as_ref(), self.renderer.as_mut()) {
+            renderer.poll_portraits(context);
+        }
         self.game.tick(1.0 / 60.0);
         let (Some(context), Some(surface), Some(renderer), Some(encoder)) = (
             self.context.as_ref(),
@@ -255,7 +259,6 @@ impl App {
         if renderer.is_zero_screen() {
             return;
         }
-        renderer.poll_portraits(context);
         let frame = surface.acquire_frame();
         encoder.start();
         encoder.init_texture(frame.texture());
