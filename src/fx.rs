@@ -105,9 +105,9 @@ pub const STRIKE_WINDUP: f32 = 0.09;
 /// the current zoom) per outcome, its rise / ease-back (wall seconds), the
 /// drift of the hit toward the board centre at full push, and how much of it
 /// survives under an active cut-in (which owns the camera).
-pub const PUNCH_HIT: f32 = 0.035;
-pub const PUNCH_SOLID: f32 = 0.05;
-pub const PUNCH_KILL: f32 = 0.06;
+pub const PUNCH_HIT: f32 = 0.05;
+pub const PUNCH_SOLID: f32 = 0.07;
+pub const PUNCH_KILL: f32 = 0.085;
 pub const PUNCH_IN: f32 = 0.06;
 pub const PUNCH_OUT: f32 = 0.32;
 pub const PUNCH_DRIFT: f32 = 0.08;
