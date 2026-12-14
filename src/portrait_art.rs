@@ -48,18 +48,18 @@ impl Surf {
         let q = self.sh(p);
         self.cv.fill(&q, c);
     }
-    fn fill_with(&mut self, p: &[P], paint: impl Fn(f32, f32) -> Rgba) {
+    fn fill_with(&mut self, p: &[P], paint: impl Fn(f32, f32) -> Rgba + 'static) {
         let q = self.sh(p);
         let dy = self.dy;
-        self.cv.fill_with(&q, |x, y| paint(x, y + dy));
+        self.cv.fill_with(&q, move |x, y| paint(x, y + dy));
     }
-    fn tone(&mut self, p: &[P], c: Rgba, pitch: f32, cover: impl Fn(f32, f32) -> f32) {
+    fn tone(&mut self, p: &[P], c: Rgba, pitch: f32, cover: impl Fn(f32, f32) -> f32 + 'static) {
         let q = self.sh(p);
         if self.dy == 0.0 {
             return self.cv.tone(&q, c, pitch, cover);
         }
         let (dy, s, pitch) = (self.dy, self.s, pitch.max(0.5));
-        self.cv.fill_with(&q, |x, y| {
+        self.cv.fill_with(&q, move |x, y| {
             let y = y + dy;
             let (px, py) = (x * s, y * s);
             let g = [(px + py) * 0.7071 / pitch, (px - py) * 0.7071 / pitch];
@@ -76,7 +76,7 @@ impl Surf {
         }
         let (ca, sa) = (angle.cos(), angle.sin());
         let (dy, s) = (self.dy, self.s);
-        self.cv.fill_with(&q, |x, y| {
+        self.cv.fill_with(&q, move |x, y| {
             let v = (x * -sa + (y + dy) * ca) / gap;
             let d = (v - v.round()).abs() * gap * s;
             [c[0], c[1], c[2], c[3] * (w * s * 0.5 - d + 0.5).clamp(0.0, 1.0)]
@@ -291,10 +291,10 @@ impl Pen<'_> {
         let q = self.pts(p);
         self.cv.fill(&q, c);
     }
-    fn fill_with(&mut self, p: &[P], paint: impl Fn(f32, f32) -> Rgba) {
+    fn fill_with(&mut self, p: &[P], paint: impl Fn(f32, f32) -> Rgba + 'static) {
         let q = self.pts(p);
         let (o, s) = (self.o, self.s);
-        self.cv.fill_with(&q, |x, y| paint((x - o[0]) / s, (y - o[1]) / s));
+        self.cv.fill_with(&q, move |x, y| paint((x - o[0]) / s, (y - o[1]) / s));
     }
     fn outline(&mut self, p: &[P], w: f32) {
         let q = self.pts(p);
@@ -310,10 +310,10 @@ impl Pen<'_> {
         let s = self.s;
         self.cv.hatch(&q, c, angle, gap * s, w * s);
     }
-    fn tone(&mut self, p: &[P], c: Rgba, pitch: f32, cover: impl Fn(f32, f32) -> f32) {
+    fn tone(&mut self, p: &[P], c: Rgba, pitch: f32, cover: impl Fn(f32, f32) -> f32 + 'static) {
         let q = self.pts(p);
         let (o, s) = (self.o, self.s);
-        self.cv.tone(&q, c, pitch, |x, y| cover((x - o[0]) / s, (y - o[1]) / s));
+        self.cv.tone(&q, c, pitch, move |x, y| cover((x - o[0]) / s, (y - o[1]) / s));
     }
 }
 
@@ -451,7 +451,7 @@ fn eye(p: &mut Pen, l: &Look, sgn: f32, mood: f32, iris: Rgba, slit: bool) {
     let ix = cx + sgn * hw * 0.05;
     let ir = ellipse([ix, cy - 1.0], hw * 0.52, eh * 0.9, 0.0);
     let dark = [iris[0] * 0.45, iris[1] * 0.45, iris[2] * 0.5, 1.0];
-    p.fill_with(&ir, |_, y| {
+    p.fill_with(&ir, move |_, y| {
         let t = ((y - (cy - eh)) / (eh * 1.8)).clamp(0.0, 1.0);
         [dark[0] + (iris[0] - dark[0]) * t, dark[1] + (iris[1] - dark[1]) * t, dark[2] + (iris[2] - dark[2]) * t, 1.0]
     });
@@ -550,10 +550,11 @@ fn fringe(p: &mut Pen, l: &Look, tips: &[P], depth: f32, top: f32, spread: f32) 
     p.fill(&outer, l.hair);
     // Shaded underside and strand lines.
     let under = outer.clone();
-    p.fill_with(&under, |x, y| {
+    let hair = l.hair;
+    p.fill_with(&under, move |x, y| {
         let t = ((y + 120.0) / 100.0).clamp(0.0, 1.0);
         let s = 0.06 * ((x + 60.0) / 120.0).clamp(0.0, 1.0);
-        [l.hair[0] * (1.0 - 0.28 * t - s), l.hair[1] * (1.0 - 0.28 * t - s), l.hair[2] * (1.0 - 0.30 * t - s), 1.0]
+        [hair[0] * (1.0 - 0.28 * t - s), hair[1] * (1.0 - 0.28 * t - s), hair[2] * (1.0 - 0.30 * t - s), 1.0]
     });
     let gloss = smooth(&[[-56.0, -104.0 + top], [-20.0, -122.0 + top], [24.0, -122.0 + top], [60.0, -104.0 + top]], false, 8);
     p.stroke(&gloss, 1.0, 8.0, 1.0, [1.0, 0.99, 0.95, 0.9]);
@@ -589,11 +590,12 @@ fn markings(p: &mut Pen, l: &Look, who: Who) {
 
 fn hair_shape(p: &mut Pen, l: &Look, outline: &[P], strands: &[(P, P, P)], gloss: Option<[P; 4]>, shade: f32) {
     let shape = smooth(outline, true, 5);
-    p.fill(&shape, l.hair);
-    p.fill_with(&shape, |x, y| {
+    let hair = l.hair;
+    p.fill(&shape, hair);
+    p.fill_with(&shape, move |x, y| {
         let t = ((y + 120.0) / 110.0).clamp(0.0, 1.0);
         let k = shade * t + 0.05 * ((x + 60.0) / 120.0).clamp(0.0, 1.0);
-        [l.hair[0] * (1.0 - k), l.hair[1] * (1.0 - k), l.hair[2] * (1.0 - k * 1.1), 1.0]
+        [hair[0] * (1.0 - k), hair[1] * (1.0 - k), hair[2] * (1.0 - k * 1.1), 1.0]
     });
     if let Some(g) = gloss {
         p.stroke(&smooth(&g, false, 8), 1.0, 8.0, 1.0, [1.0, 0.99, 0.95, 0.9]);
@@ -777,7 +779,7 @@ fn draw_raki(p: &mut Pen, l: &Look, talk: bool) {
     cheek_shadow(p, l, 22.0);
     p.outline(&face, 3.2);
     // Soot on the cheek.
-    p.tone(&ellipse([-30.0, 46.0], 16.0, 9.0, 0.3), INK, 3.0, |_, _| 0.8);
+    p.tone(&ellipse([-30.0, 46.0], 16.0, 9.0, 0.3), INK, 3.0, move |_, _| 0.8);
     for sgn in [-1.0, 1.0] {
         eye(p, l, sgn, if talk { 1.0 } else { 0.0 }, l.iris, false);
     }
@@ -1001,7 +1003,7 @@ fn draw_worm(p: &mut Pen) {
     p.outline(&neck, 3.6);
     // Skull dome.
     let dome = mirrored(&[[0.0, -116.0], [70.0, -104.0], [112.0, -40.0], [116.0, 30.0], [92.0, 92.0], [48.0, 126.0], [0.0, 134.0]], 8);
-    p.fill_with(&dome, |x, y| {
+    p.fill_with(&dome, move |x, y| {
         let t = ((x + 90.0) / 180.0).clamp(0.0, 1.0);
         let k = 1.0 - 0.38 * t - 0.1 * ((y + 100.0) / 240.0).clamp(0.0, 1.0);
         [bone[0] * k, bone[1] * k, bone[2] * k, 1.0]
@@ -1089,9 +1091,9 @@ pub fn hud_bust_band(who: Who, px_w: u32, band: Band) -> Canvas {
     let (inner, outer) = if enemy { ([0.40, 0.08, 0.07, 1.0], [0.07, 0.01, 0.02, 1.0]) } else { ([0.36, 0.38, 0.44, 1.0], [0.05, 0.05, 0.07, 1.0]) };
     let bg = rect(HUD_W, HUD_H, 0.0);
     let dist = |x: f32, y: f32| (((x - 240.0) / 300.0).powi(2) + ((y - 170.0) / 250.0).powi(2)).sqrt().min(1.0);
-    cv.fill_with(&bg, |x, y| mix(inner, outer, dist(x, y).powf(0.8)));
+    cv.fill_with(&bg, move |x, y| mix(inner, outer, dist(x, y).powf(0.8)));
     rays(&mut cv, [240.0, 170.0], 150.0, 520.0, 46, if enemy { [0.95, 0.55, 0.45, 0.20] } else { [0.88, 0.9, 0.96, 0.16] }, who as u32 * 31 + 5);
-    cv.tone(&bg, INK, 3.6, |x, y| ((dist(x, y) - 0.5) / 0.5).clamp(0.0, 1.0) * 0.85);
+    cv.tone(&bg, INK, 3.6, move |x, y| ((dist(x, y) - 0.5) / 0.5).clamp(0.0, 1.0) * 0.85);
     let (o, s) = match who {
         Who::LongYoma => ([240.0, 168.0], 0.98),
         Who::Yoma => ([240.0, 190.0], 1.16),
@@ -1117,12 +1119,12 @@ pub fn scene_bust(who: Who, talk: bool, px_w: u32) -> Canvas {
 pub fn scene_bust_band(who: Who, talk: bool, px_w: u32, band: Band) -> Canvas {
     let mut cv = Surf::new(px_w, SCENE_W, band);
     let panel = vec![[44.0, 124.0], [390.0, 100.0], [380.0, SCENE_H], [10.0, SCENE_H]];
-    cv.fill_with(&panel, |x, y| {
+    cv.fill_with(&panel, move |x, y| {
         let d = (((x - 200.0) / 220.0).powi(2) + ((y - 260.0) / 260.0).powi(2)).sqrt().min(1.0);
         mix([0.30, 0.31, 0.36, 1.0], [0.05, 0.05, 0.07, 1.0], d.powf(0.9))
     });
     rays(&mut cv, [200.0, 240.0], 130.0, 460.0, 40, [0.88, 0.9, 0.96, 0.15], who as u32 * 17 + 3);
-    cv.tone(&panel, INK, 3.2, |x, y| {
+    cv.tone(&panel, INK, 3.2, move |x, y| {
         let d = (((x - 200.0) / 220.0).powi(2) + ((y - 260.0) / 260.0).powi(2)).sqrt();
         ((d - 0.6) / 0.5).clamp(0.0, 1.0) * 0.8
     });
