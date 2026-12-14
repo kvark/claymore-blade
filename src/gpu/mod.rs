@@ -208,6 +208,8 @@ pub struct Renderer {
     white: GpuTex,
     font: GpuTex,
     images: HashMap<String, GpuTex>,
+    /// Pending background bake of the cut-in art (None once uploaded).
+    ink_bake: Option<crate::inkart::Bake>,
     depth: gpu::Texture,
     depth_view: gpu::TextureView,
     screen: gpu::Extent,
