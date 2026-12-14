@@ -93,8 +93,10 @@ pub fn resume_mode(saved: Mode, has_combat: bool, has_scene: bool) -> Mode {
 
 /// Combat wheel-zoom floor (playtest: 0.55 overshoots into tiny tiles).
 pub const COMBAT_ZOOM_MIN: f32 = 0.7;
-/// Combat wheel-zoom ceiling (playtest: 2.2 clips huge tiles).
-pub const COMBAT_ZOOM_MAX: f32 = 1.55;
+/// Combat wheel-zoom ceiling (playtest: 2.2 clips huge tiles). The HUD-fit
+/// cap (iso::board_zoom_max) is the real limit; 1.55 used to clip the
+/// default framing of the larger boards (Paburo, Gonal, Pieta) below it.
+pub const COMBAT_ZOOM_MAX: f32 = 1.8;
 
 pub fn clamp_combat_zoom(zoom: f32) -> f32 {
     zoom.clamp(COMBAT_ZOOM_MIN, COMBAT_ZOOM_MAX)
@@ -448,6 +450,12 @@ impl Game {
             let (yaw, zoom) = default_combat_view(c.cols, c.rows, w.max(1.0), h.max(1.0));
             self.ui.pan = [0.0, 0.0];
             self.ui.yaw = yaw;
+            // The tight framing may tuck the near corner under the unit
+            // card: ease off until the board clears it.
+            let mut zoom = zoom;
+            while zoom > COMBAT_ZOOM_MIN && self.card_overlap_px([0.0, 0.0], zoom) > 0.5 {
+                zoom = (zoom * 0.98).max(COMBAT_ZOOM_MIN);
+            }
             self.ui.zoom = zoom;
         }
     }
@@ -524,7 +532,9 @@ impl Game {
         else {
             return (pan, zoom);
         };
-        let z1 = zoom * (1.0 + amt);
+        // Never past the board's max zoom (a push at max zoom just shakes).
+        let cap = crate::iso::board_zoom_max(combat.cols, combat.rows, w, h, self.ui.yaw).min(COMBAT_ZOOM_MAX);
+        let z1 = (zoom * (1.0 + amt)).min(cap.max(zoom));
         let (x0, x1) = (at(focus, zoom), at(focus, z1));
         let center = crate::iso::board_viewport_center(w, h);
         let drift = crate::fx::PUNCH_DRIFT * amt / crate::fx::PUNCH_KILL;
@@ -934,5 +944,29 @@ mod tests {
         g.scene = Some(crate::dialog::SceneState::new(crate::dialog::SceneId::RecruitPaburo));
         g.mode = Mode::Scene;
         assert_nothing_fires_late(g);
+    }
+
+    #[test]
+    fn contact_push_in_never_passes_board_zoom_max() {
+        let mut g = Game::new();
+        g.world = world::new_world();
+        g.ui.screen = [1280.0, 800.0];
+        let enc = catalog::encounter("doga-yoma").expect("doga-yoma");
+        g.begin_battle(enc);
+        let c = g.combat.as_ref().unwrap();
+        let cap = crate::iso::board_zoom_max(c.cols, c.rows, 1280.0, 800.0, g.ui.yaw).min(COMBAT_ZOOM_MAX);
+        // Mid zoom: the push still zooms in.
+        g.set_combat_zoom(cap * 0.8);
+        g.fx.emit_hit(0.5, 0.5, 9, "death");
+        g.fx.tick(crate::fx::PUNCH_IN);
+        assert!(g.view_camera().1 > cap * 0.8 * 1.05);
+        // At max zoom it holds there for the whole push.
+        g.set_combat_zoom(1e6);
+        assert!((g.ui.zoom - cap).abs() < 1e-4);
+        g.fx.emit_hit(0.5, 0.5, 9, "death");
+        for _ in 0..10 {
+            g.fx.tick(0.04);
+            assert!(g.view_camera().1 <= cap + 1e-5, "push overshot board_zoom_max");
+        }
     }
 }

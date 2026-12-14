@@ -77,6 +77,13 @@ const SNOW_LIT: vec3<f32> = vec3<f32>(0.80, 0.85, 0.93);
 const SNOW_SHADOW: vec3<f32> = vec3<f32>(0.40, 0.48, 0.66);
 // C1 forest mist: the cold blue-grey haze the far trunks fade into.
 const FOREST_MIST: vec3<f32> = vec3<f32>(0.085, 0.095, 0.115);
+// Ruins: multiplier that turns the mud tint (board::terrain_tint) neutral grey.
+const RUIN_MUD_GREY: vec3<f32> = vec3<f32>(0.69, 1.29, 2.44);
+// Ruins: same for the grass tint under the courtyard flags.
+const RUIN_GRASS_GREY: vec3<f32> = vec3<f32>(2.15, 1.08, 3.2);
+// Forest canopy sprays: share of the depth mist they always take, so the
+// crowns dissolve into the haze instead of reading as dark tufts.
+const CANOPY_MIST: f32 = 0.5;
 // C1 grade (Madhouse anime): cold blue-gray shadows, desaturated moss, with
 // blood red the one hue that keeps its chroma. Only the 3D scene runs this;
 // the flat HUD, hex overlays, markers and cut-ins are untouched.
@@ -297,11 +304,19 @@ fn terrain_top(kind: f32, uv: vec2<f32>, t: f32, biome: f32) -> vec3<f32> {
         let wet = smoothstep(0.58, 0.68, n);
         let base = vec3<f32>(0.75 + 0.45 * fine);
         let mud = mix(base, vec3<f32>(0.42, 0.40, 0.44), wet) + vec3<f32>(0.10) * wet * fine;
-        // Ruins: rubble and gravel spilled from the walls.
-        let peb = smoothstep(0.5, 0.72, vnoise(uv * 7.5 + 2.0));
-        let chip = step(0.8, vnoise(uv * 19.0));
-        let rubble = vec3<f32>(0.5 + 1.1 * peb + 0.4 * chip) * (0.85 + 0.3 * fine);
-        return mix(mix(mud, mud * 0.45, root * forest), rubble, ruins);
+        // Ruins: small grey setts (the multiplier cancels the mud tint's
+        // brown), crisp dark joints, a few sunk or missing stones.
+        let su = uv * vec2<f32>(3.4, 4.2);
+        let srow = floor(su.y);
+        let scell = vec2<f32>(floor(su.x + srow * 0.5), srow);
+        let sg = fract(vec2<f32>(su.x + srow * 0.5, su.y));
+        let se = min(min(sg.x, 1.0 - sg.x), min(sg.y, 1.0 - sg.y));
+        let sjoint = 1.0 - smoothstep(0.06, 0.11, se);
+        let sh = hash2(scell * 5.3 + 2.0);
+        let sunk = step(0.88, sh);
+        let sett = RUIN_MUD_GREY * (0.62 + 0.3 * hash2(scell * 2.9) - 0.25 * sunk) * (0.93 + 0.1 * fine);
+        let setts = mix(sett, RUIN_MUD_GREY * 0.28, sjoint);
+        return mix(mix(mud, mud * 0.45, root * forest), setts, ruins);
     }
     if (kind < MAT_WATER - 0.5) {
         // Stone: laid flags in staggered courses, each its own shade, with
@@ -333,17 +348,18 @@ fn ruin_paving(uv: vec2<f32>, n: f32, fine: f32) -> vec3<f32> {
     let cell = vec2<f32>(floor(sx), row);
     let g = fract(vec2<f32>(sx, fu.y));
     let e = min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y));
-    let joint = 1.0 - smoothstep(0.035, 0.08, e);
+    // Crisp, narrow joints and a thin worn arris: dressed stone, not dirt.
+    let joint = 1.0 - smoothstep(0.03, 0.055, e);
     let hs = hash2(cell * 3.7 + 1.0);
-    let worn = 0.72 + 0.28 * smoothstep(0.04, 0.22, e);
-    let crack = 1.0 - smoothstep(0.0, 0.035, abs(vnoise(uv * 2.7 + cell) - 0.5));
+    let worn = 0.84 + 0.16 * smoothstep(0.03, 0.1, e);
+    let crack = 1.0 - smoothstep(0.0, 0.02, abs(vnoise(uv * 2.7 + cell) - 0.5));
     // Grey stone: the multiplier cancels the grass tint's green.
-    var stone = vec3<f32>(2.5, 1.35, 3.6) * (0.55 + 0.6 * hs) * (0.8 + 0.3 * fine) * worn * (1.0 - 0.5 * crack);
-    let lost = step(0.8, hash2(cell * 1.9 + 7.0)) * step(0.4, n);
+    var stone = RUIN_GRASS_GREY * (0.78 + 0.34 * hs) * (0.94 + 0.08 * fine + 0.06 * n) * worn * (1.0 - 0.45 * crack);
+    let lost = step(0.9, hash2(cell * 1.9 + 7.0)) * step(0.45, n);
     let peb = smoothstep(0.45, 0.7, vnoise(uv * 9.0));
-    let rubble = mix(vec3<f32>(0.6, 0.55, 0.6), vec3<f32>(2.1, 1.2, 2.9), peb) * (0.7 + 0.4 * fine);
+    let rubble = RUIN_GRASS_GREY * (0.35 + 0.35 * peb) * (0.85 + 0.2 * fine);
     stone = mix(stone, rubble, lost);
-    return mix(stone, vec3<f32>(0.55, 0.7, 0.5), joint * (1.0 - lost));
+    return mix(stone, RUIN_GRASS_GREY * 0.3, joint * (1.0 - lost));
 }
 
 fn grade(c: vec3<f32>, keep_from: f32) -> vec3<f32> {
@@ -428,15 +444,16 @@ fn surface(v: VSOut) -> vec4<f32> {
         } else if (biome < BIOME_SNOW - 0.5) {
             // Ruins: the courtyard paving runs on past the board, breaking
             // up into loose flags and dust as it fades into the dark.
-            let fu = v.rel.xz * vec2<f32>(0.85, 1.15);
+            let fu = v.rel.xz * vec2<f32>(0.6, 0.8);
             let row = floor(fu.y);
             let sx = fu.x + row * 0.37 + hash2(vec2<f32>(row, 3.0));
             let cell = vec2<f32>(floor(sx), row);
             let g = fract(vec2<f32>(sx, fu.y));
             let e = min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y));
-            let flag = vec3<f32>(0.04, 0.039, 0.038) * (0.6 + 0.6 * hash2(cell * 2.3)) * (0.75 + 0.25 * smoothstep(0.04, 0.2, e));
-            let paved = smoothstep(0.08, 0.1, e) * step(hash2(cell * 1.7 + 4.0), 0.85 - smoothstep(radius - 1.0, radius + 5.0, dist) * 0.75);
-            alb = mix(alb * vec3<f32>(1.3, 1.2, 1.1), flag, paved);
+            let flag = vec3<f32>(0.036, 0.036, 0.037) * (0.88 + 0.2 * hash2(cell * 2.3)) * (0.9 + 0.1 * smoothstep(0.04, 0.2, e));
+            let near_k = 1.0 - smoothstep(radius, radius + 4.0, dist);
+            let paved = smoothstep(0.06, 0.09, e) * step(hash2(cell * 1.7 + 4.0), 0.92) * near_k;
+            alb = mix(alb * vec3<f32>(1.15, 1.12, 1.1), flag, paved);
         } else {
             // Snow: wind-carved drifts, blue in the hollows.
             let drift = smoothstep(0.3, 0.75, fbm(v.rel.xz * 0.45 + vec2<f32>(5.0, 1.0)));
@@ -488,7 +505,8 @@ fn surface(v: VSOut) -> vec4<f32> {
             // pools around their feet.
             let deep = smoothstep(radius - 1.0, radius + 6.0, dist);
             let feet = 1.0 - smoothstep(0.0, 1.8, v.rel.y);
-            c = mix(c, FOREST_MIST, clamp(deep * 0.8 + feet * (0.15 + 0.3 * mist), 0.0, 0.9));
+            let crown = select(0.0, CANOPY_MIST, kind > MAT_LEAF - 0.5);
+            c = mix(c, FOREST_MIST, clamp(crown + deep * 0.8 + feet * (0.15 + 0.3 * mist), 0.0, 0.9));
         } else {
             c = mix(c, fogc, fog);
         }
@@ -600,21 +618,24 @@ fn backdrop(v: VSOut) -> vec4<f32> {
             col = mix(col, mist_col, haze * 0.22 * (0.5 + 0.5 * vnoise(vec2<f32>(xs * 2.0 + t * 0.02, fl))));
         }
     }
-    // Pieta: a dense snowbound town in three rows (far ones in fog), gabled
-    // roofs, chimneys, spires and a domed church, warm windows.
+    // Pieta: a dense snowbound town in three rows (far ones in fog), roofs
+    // of mixed pitch and height, chimneys, spires and domed churches; the
+    // near row has the big dome and warm lit windows.
     if (snow > 0.5) {
         for (var l = 0; l < 3; l = l + 1) {
             let fl = f32(l);
             let xs = p.x + pan * (0.15 + 0.13 * fl) + yawk * (0.4 + 0.2 * fl) + fl * 1.7;
             let b0 = base + 0.06 - 0.035 * fl;
-            let tw = town(xs, p.y, b0, 11.0 + fl * 7.0, 22.0 - fl * 6.0);
-            let dome = town_dome(xs + 0.6 * fl, p.y, b0, 2.4 + fl * 0.9, 0.04 + 0.014 * fl);
+            let tw = town(xs, p.y, b0, 11.0 + fl * 7.0, 22.0 - fl * 6.0, 0.22 + 0.2 * fl);
+            // The near dome repeats under 2 NDC, so one always stands in view.
+            let dome = town_dome(xs + 0.6 * fl, p.y, b0, mix(2.4 + fl * 0.9, 1.9, step(1.5, fl)), 0.04 + 0.018 * fl);
             let inside = max(tw.x, dome.x);
             let fogk = 0.62 - fl * 0.28;
             var wall = mix(vec3<f32>(0.012, 0.014, 0.022), FOG_SNOW * 1.6, fogk);
-            let roof = mix(vec3<f32>(0.27, 0.30, 0.38), vec3<f32>(0.11, 0.13, 0.18), fogk);
-            wall = mix(wall, roof * (0.8 + 0.3 * dome.z), max(tw.y, dome.y));
-            wall = mix(wall, vec3<f32>(0.55, 0.33, 0.13) * (1.0 - fogk), tw.z);
+            let roof = mix(vec3<f32>(0.30, 0.33, 0.42), vec3<f32>(0.11, 0.13, 0.18), fogk);
+            wall = mix(wall, roof * (0.75 + 0.4 * dome.z), max(tw.y, dome.y));
+            let warm = vec3<f32>(0.78, 0.46, 0.17) * (1.0 - fogk);
+            wall = mix(wall, warm, max(tw.z, dome.w));
             col = mix(col, wall, inside);
             let fogb = exp(-pow((p.y - b0 + 0.005) / 0.035, 2.0));
             col = mix(col, mist_col * 1.1, fogb * 0.4 * (0.5 + 0.5 * vnoise(vec2<f32>(xs * 3.0 - t * 0.03, 3.0 + fl))));
@@ -666,45 +687,76 @@ fn backdrop(v: VSOut) -> vec4<f32> {
 }
 
 // Pieta town row: (inside, roof snow, lit window) at NDC (x, y) for houses
-// `1 / freq` wide standing on `b0`: steep gables, chimneys, the odd
-// tower with a spire, snow lying on the roof slopes.
-fn town(x: f32, y: f32, b0: f32, seed: f32, freq: f32) -> vec3<f32> {
+// 1/freq wide standing on b0, a lit share of their windows warm: one to
+// four storeys, steep or shallow gables, stepped gables and hipped roofs,
+// chimneys, the odd tower with a spire, snow lying on the roof slopes.
+fn town(x: f32, y: f32, b0: f32, seed: f32, freq: f32, lit: f32) -> vec3<f32> {
     let c = floor(x * freq);
     let f = fract(x * freq);
     let hh = hash2(vec2<f32>(c, seed));
     let h2 = hash2(vec2<f32>(c, seed + 1.7));
+    let h3 = hash2(vec2<f32>(c, seed + 4.3));
     let w = 1.0 / freq;
-    let wall = b0 + w * (0.55 + 0.6 * hh);
-    // Gables overhang a little so neighbours' eaves overlap into one mass.
-    let gable = wall + w * (0.45 + 0.3 * h2) * max(1.0 - abs(f - 0.5) * 1.8, 0.0);
-    let chim = step(0.55, h2) * step(abs(f - 0.73), 0.05) * (wall + w * 0.42);
-    let tower_on = step(0.94, hh);
+    let storeys = 1.0 + floor(hh * hh * 4.0);
+    let wall = b0 + w * (0.25 + 0.42 * storeys + 0.15 * h3);
+    let ridge_x = 1.0 - abs(f - 0.5) * 2.0;
+    // Roof kind: steep gable, shallow gable, stepped gable, hipped (flat top).
+    let pitch = mix(0.95, 0.45, step(0.55, h3));
+    let gable = w * pitch * max(ridge_x * 1.1, 0.0);
+    let stepped = w * 0.8 * floor(max(ridge_x * 1.1, 0.0) * 4.0) / 4.0;
+    let hipped = w * 0.35 * min(max(ridge_x * 1.1, 0.0) * 3.0, 1.0);
+    let kind = h2 * 4.0;
+    var rise = gable;
+    if (kind > 3.0) {
+        rise = hipped;
+    } else if (kind > 2.4) {
+        rise = stepped;
+    }
+    let top_roof = wall + rise;
+    let chim = step(0.5, h2) * step(abs(f - 0.22 - 0.5 * h3), 0.05) * (wall + w * (0.35 + 0.3 * h3));
+    let tower_on = step(0.93, hh);
     let tower = tower_on * step(abs(f - 0.5), 0.17) * (wall + w * 1.1);
-    let spire = tower_on * step(abs(f - 0.5), 0.17) * (wall + w * 1.1 + w * 1.5 * (1.0 - abs(f - 0.5) / 0.17));
-    let top = max(max(gable, chim), max(tower, spire));
+    let spire = tower_on * step(abs(f - 0.5), 0.17) * (wall + w * 1.1 + w * 1.6 * (1.0 - abs(f - 0.5) / 0.17));
+    let top = max(max(top_roof, chim), max(tower, spire));
     let inside = under(y, top);
-    let roof = smoothstep(top - w * 0.2, top - w * 0.04, y) * step(wall + 0.001, y);
+    let roof = smoothstep(top - w * 0.22, top - w * 0.05, y) * step(wall + 0.001, y);
+    // Windows: three per storey, a lit share warm with a faint halo.
+    let wy = (y - b0) / w * 2.4;
     let gx = floor(f * 3.0);
-    let gy = floor((y - b0) / w * 3.5);
-    let win = step(0.72, hash2(vec2<f32>(c * 3.0 + gx, gy + seed)))
-        * step(abs(fract(f * 3.0) - 0.5), 0.17) * step(abs(fract((y - b0) / w * 3.5) - 0.5), 0.2)
-        * step(y, wall - w * 0.1) * step(b0 + w * 0.1, y);
+    let gy = floor(wy);
+    let on = step(1.0 - lit, hash2(vec2<f32>(c * 3.0 + gx, gy + seed)));
+    let dx = abs(fract(f * 3.0) - 0.5);
+    let dy = abs(fract(wy) - 0.45);
+    let pane = step(dx, 0.15) * step(dy, 0.22);
+    let halo = (1.0 - smoothstep(0.15, 0.32, dx)) * (1.0 - smoothstep(0.22, 0.42, dy)) * 0.3;
+    let win = on * max(pane, halo) * step(y, wall - w * 0.08) * step(b0 + w * 0.08, y);
     return vec3<f32>(inside, roof, win);
 }
 
-// Domed church repeating every `period` NDC: drum, dome, lantern spike.
-// Returns (inside, snow on the dome, dome light 0..1).
-fn town_dome(x: f32, y: f32, b0: f32, period: f32, r: f32) -> vec3<f32> {
+// Domed church repeating every period NDC: drum with lit arched windows,
+// ribbed dome, lantern spike. Returns (inside, snow / lead on the dome,
+// dome light 0..1, lit window).
+fn town_dome(x: f32, y: f32, b0: f32, period: f32, r: f32) -> vec4<f32> {
     let xd = x - (floor(x / period + 0.5) * period + 0.17 * period);
     let drum_top = b0 + r * 2.2;
     let drum = step(abs(xd), r * 1.15) * step(y, drum_top) * step(b0 - 0.05, y);
+    let cornice = step(abs(xd), r * 1.3) * step(abs(y - drum_top), r * 0.07);
     let dy = y - drum_top;
     let dome = step(length(vec2<f32>(xd, dy * 0.85)), r) * step(0.0, dy);
-    let lantern = step(abs(xd), r * 0.12) * step(y, drum_top + r * 1.18 + r * 0.9);
-    let inside = max(max(drum, dome), lantern);
-    let snowcap = dome * smoothstep(0.25, 0.6, dy / r);
+    let lantern = step(abs(xd), r * 0.16) * step(y, drum_top + r * 1.6) * step(drum_top + r, y);
+    let cross_bar = step(abs(xd), r * 0.12) * step(abs(y - drum_top - r * 1.75), r * 0.03);
+    let spike = step(abs(xd), r * 0.03) * step(y, drum_top + r * 2.0);
+    let inside = max(max(max(drum, cornice), dome), max(lantern, max(cross_bar, spike)));
+    // Lead dome under a snow cap: ribs darken, the cap brightens up top.
+    let rib = step(0.8, fract(xd / r * 2.5 + 0.5)) * 0.35;
+    let snowcap = dome * (0.55 + 0.45 * smoothstep(0.2, 0.55, dy / r)) * (1.0 - rib);
     let light = clamp(0.5 - xd / r * 0.5, 0.0, 1.0);
-    return vec3<f32>(inside, snowcap, light);
+    // Arched windows round the drum, and the lantern lit.
+    let wx = fract(xd / r * 1.6 + 0.5);
+    let wdy = (y - b0 - r * 0.9) / r;
+    let arch = step(abs(wx - 0.5), 0.16) * step(-0.45, wdy) * step(wdy, 0.45 - 4.0 * (wx - 0.5) * (wx - 0.5));
+    let win = max(drum * arch * step(abs(xd), r * 1.0), lantern * step(abs(xd), r * 0.08) * step(drum_top + r * 1.15, y) * step(y, drum_top + r * 1.45));
+    return vec4<f32>(inside, max(snowcap, cornice * 0.8), light, win);
 }
 
 // Falling snow: three depths of small, soft flakes in screen pixels,

@@ -287,57 +287,115 @@ impl Renderer {
         }
         let blot = self.tex("kenney/fx/scorch.png");
         let red = |a: f32| [SPLASH_RED[0], SPLASH_RED[1], SPLASH_RED[2], a * fade];
+        let ink = |a: f32| [0.0, 0.0, 0.0, a * fade];
         let splat = |rc: &mut _, x: f32, y: f32, size: f32, flip: bool, tint: [f32; 4]| {
             let uv = if flip { [1.0, 0.0, -1.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
             let pos = [x - size * aspect * 0.5, y - size * 0.5, size * aspect, size];
             self.blit_uv(rc, blot, self.sampler, pos, uv, tint);
         };
-        // Ink-black backing, then a doubled blood blot that grows per frame.
-        // Toned so the struck body still reads through it.
-        let size = 0.40 + 0.06 * f;
-        splat(rc, s.x, s.y, size * 1.2, true, [0.0, 0.0, 0.0, 0.35 * fade]);
-        for (k, flip) in [(1.0, false), (0.8, true)] {
-            splat(rc, s.x, s.y, size * k, flip, red(0.7));
-        }
-        // Spray thrown further out each frame (golden-angle spread, fixed per hit).
-        for i in 0..9 {
-            let a = i as f32 * 2.39996 + s.x * 17.0;
-            let r = (0.10 + 0.04 * (i % 4) as f32) * (1.0 + 0.5 * f);
-            let d = 0.035 + 0.02 * ((i * 7) % 3) as f32;
-            splat(rc, s.x + a.cos() * r * aspect, s.y + a.sin() * r * 0.75, d, i % 2 == 0, red(0.8));
-        }
-        // Tapered cut streaks: a thick short core over a long hairline.
-        for i in 0..4 {
-            let len = 0.18 + 0.05 * i as f32 + 0.04 * f;
-            let dy = (i as f32 - 1.5) * 0.03 + 0.01 * (i % 2) as f32;
-            let x0 = s.x - len * (0.5 + 0.12 * (i % 2) as f32);
-            for (k, px) in [(1.0, 1.0), (0.6, 2.0), (0.3, 4.0)] {
-                let t = px / h.max(1.0);
-                let x = x0 + len * (1.0 - k) * 0.5;
-                self.rect(rc, [x, s.y + dy - t * 0.5, len * k, t], red(0.45));
-            }
-        }
-        // Diagonal sword cuts across the blot: blood slash, ink-black core.
+        // C4 ink-brush crescent (c4-dd-crit): the blade's arc swept over the
+        // top into the hit, tapered from a hairline tail to a loaded head,
+        // with an ink edge, dry-brush bristles and thrown droplets.
+        let hit = [s.x, s.y];
+        let k = if s.kill { 1.3 } else { 1.0 };
+        let thick = BRUSH_THICK * k;
+        let radius = BRUSH_RADIUS * k;
         let px = 1.0 / h.max(1.0);
-        for (i, (angle, off, len, thick)) in SPLASH_CUTS.into_iter().enumerate() {
-            let c = [s.x + off * aspect, s.y - off * 0.4];
-            let len = len * 0.65 * (1.0 + 0.12 * f);
-            for r in diagonal_cut(c, len, angle, aspect, thick * px, px) {
-                self.rect(rc, r, red(0.7));
-            }
-            if i == 0 {
-                for r in diagonal_cut(c, len * 0.8, angle, aspect, thick * 0.45 * px, px) {
-                    self.rect(rc, r, [0.0, 0.0, 0.0, 0.85 * fade]);
+        // One stack buffer is reused for every pass (no per-call Vec).
+        let mut buf = [[0.0f32; 4]; BRUSH_STEPS];
+        // Ink halo with a ragged edge, loaded red body, dark dried core.
+        let n = brush_arc(&mut buf, hit, radius, thick * 1.55, aspect, 0.0, 0.35);
+        for r in &buf[..n] {
+            self.rect(rc, *r, ink(0.7));
+        }
+        let n = brush_arc(&mut buf, hit, radius, thick, aspect, 0.0, 0.22);
+        for r in &buf[..n] {
+            self.rect(rc, *r, red(0.96));
+        }
+        let n = brush_arc(&mut buf, hit, radius, thick * 0.42, aspect, -thick * 0.12, 0.1);
+        for r in &buf[..n] {
+            self.rect(rc, *r, [0.16 * fade, 0.0, 0.003, 0.8 * fade]);
+        }
+        // Dry-brush bristles: broken arcs either side of the stroke.
+        for (i, lane) in BRUSH_LANES.into_iter().enumerate() {
+            let n = brush_arc(&mut buf, hit, radius, thick * 0.26, aspect, lane * thick, 0.0);
+            for (j, r) in buf[..n].iter().enumerate() {
+                if bristle_gap(i, j) {
+                    continue;
                 }
+                self.rect(rc, *r, red(0.85));
             }
+        }
+        // Impact: a small ink-backed blood knot right at the hit.
+        splat(rc, hit[0], hit[1], 0.11 * k, true, ink(0.5));
+        splat(rc, hit[0], hit[1], 0.08 * k, false, red(0.85));
+        // Radial spikes out of the hit (thin tapered strokes).
+        for i in 0..7 {
+            let a = -0.9 + i as f32 * 0.42 + (i % 2) as f32 * 0.11;
+            let len = (0.07 + 0.035 * ((i * 5) % 3) as f32) * (1.0 + 0.25 * f) * k;
+            let c = [hit[0] + a.cos() * len * 0.5 * aspect, hit[1] - a.sin() * len * 0.5];
+            for r in diagonal_cut(c, len, a, aspect, 2.5 * px, px) {
+                self.rect(rc, r, red(0.85));
+            }
+        }
+        // Droplets thrown along the swing (down-right of the hit), further each frame.
+        for i in 0..10 {
+            let a = -0.35 - 0.9 * ((i * 7) % 10) as f32 / 10.0;
+            let r = (0.05 + 0.025 * (i % 4) as f32) * (1.0 + 0.6 * f) * k;
+            let d = 0.012 + 0.010 * ((i * 3) % 3) as f32;
+            splat(rc, hit[0] + a.cos() * r * aspect, hit[1] - a.sin() * r, d, i % 2 == 0, red(0.9));
         }
     }
 }
 
-/// Crit-splash diagonal cuts: (angle rad, offset along x in screen heights,
-/// length in screen heights, peak thickness px). Two parallel slashes and a
-/// thin counter-cut.
-const SPLASH_CUTS: [(f32, f32, f32, f32); 3] = [(0.52, 0.0, 0.50, 7.0), (0.52, 0.05, 0.34, 3.5), (-0.38, -0.02, 0.30, 2.5)];
+/// Ink-brush crescent: radius (screen heights) of the swing arc, peak stroke
+/// thickness, sweep angles (rad, screen-up positive; the arc ends at the hit),
+/// steps along it, and the bristle lanes (offsets in stroke thicknesses).
+pub(super) const BRUSH_RADIUS: f32 = 0.21;
+pub(super) const BRUSH_THICK: f32 = 0.034;
+pub(super) const BRUSH_A0: f32 = 2.7;
+pub(super) const BRUSH_A1: f32 = 0.30;
+pub(super) const BRUSH_STEPS: usize = 72;
+const BRUSH_LANES: [f32; 7] = [-1.05, -0.75, -0.45, 0.4, 0.7, 1.0, 1.25];
+
+/// Crescent taper along the stroke: hairline tail, loaded near the head
+/// (peak at u = 0.83), quick lift-off at the very end. Peak = 1.
+pub(super) fn brush_taper(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u.powf(1.5) * (1.0 - u).powf(0.3) / 0.4438
+}
+
+/// Squares (normalized x, y, w, h) stamping a tapered brush stroke along an
+/// arc that ends exactly at the hit; lane offsets it radially and rough
+/// (0..1) jitters stamp size and position for a ragged brush edge. Writes
+/// into the caller's buffer and returns how many stamps are valid.
+pub(super) fn brush_arc(out: &mut [[f32; 4]; BRUSH_STEPS], hit: [f32; 2], radius: f32, thick: f32, aspect: f32, lane: f32, rough: f32) -> usize {
+    let (a0, a1) = (BRUSH_A0, BRUSH_A1);
+    let c = [hit[0] - radius * a1.cos() * aspect, hit[1] + radius * a1.sin()];
+    let rr = radius + lane;
+    let mut n = 0;
+    for i in 0..BRUSH_STEPS {
+        let u = (i as f32 + 0.5) / BRUSH_STEPS as f32;
+        let j = ((i as f32 * 12.9898).sin() * 43_758.547).fract().abs() - 0.5;
+        let t = thick * brush_taper(u) * (1.0 + rough * j);
+        if t <= 0.0005 {
+            continue;
+        }
+        let a = a0 + (a1 - a0) * u;
+        let (x, y) = (c[0] + rr * a.cos() * aspect, c[1] - rr * a.sin());
+        let wob = rough * j * thick * 0.35;
+        out[n] = [x - t * aspect * 0.5, y - t * 0.5 + wob, t * aspect, t];
+        n += 1;
+    }
+    n
+}
+
+/// Broken dry-brush bristles: a fixed hash leaves gaps, more toward the tail.
+fn bristle_gap(lane: usize, step: usize) -> bool {
+    let hsh = ((lane as f32 * 7.31 + step as f32 * 1.97).sin() * 43_758.547).fract().abs();
+    hsh < 0.35 + 0.4 * (1.0 - step as f32 / BRUSH_STEPS as f32)
+}
+
 /// Steps per diagonal cut (axis-aligned rects stair-stepped along the line).
 const CUT_STEPS: usize = 48;
 
@@ -520,5 +578,27 @@ mod tests {
         }
         // The kill wash is a soft tint (was [0.25, 0, 0.005, 0.2] on every SOLID).
         assert!(KILL_WASH[3] <= 0.1 && KILL_WASH[0] < 0.25 && KILL_WASH[0] > KILL_WASH[1] * 10.0);
+    }
+
+    #[test]
+    fn brush_arc_is_a_tapered_crescent_ending_at_the_hit() {
+        let hit = [0.5, 0.5];
+        let mut buf = [[0.0f32; 4]; BRUSH_STEPS];
+        let n = brush_arc(&mut buf, hit, BRUSH_RADIUS, BRUSH_THICK, 0.6, 0.0, 0.0);
+        let arc: Vec<[f32; 4]> = buf[..n].to_vec();
+        assert!(arc.len() > BRUSH_STEPS / 2);
+        let mid = |r: &[f32; 4]| [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5];
+        let last = mid(arc.last().unwrap());
+        assert!((last[0] - 0.5).abs() < 0.02 && (last[1] - 0.5).abs() < 0.02, "ends at the hit");
+        // Swings over the top: its highest point is well above the hit.
+        assert!(arc.iter().map(|r| mid(r)[1]).fold(1.0, f32::min) < 0.5 - BRUSH_RADIUS * 0.5);
+        // Tail is a hairline, the head is loaded.
+        assert!(arc[0][3] < arc[arc.len() * 4 / 5][3] * 0.3);
+        assert!((brush_taper(0.833) - 1.0).abs() < 0.01 && brush_taper(0.0) == 0.0);
+        // Rough edges stay within a bounded wobble and are bolder than before.
+        assert!(BRUSH_THICK >= 0.03);
+        let n = brush_arc(&mut buf, hit, BRUSH_RADIUS, BRUSH_THICK, 0.6, 0.0, 0.3);
+        assert!(buf[..n].iter().all(|r| r[3] <= BRUSH_THICK * 1.16));
+        assert!(arc.iter().all(|r| r[3] <= BRUSH_THICK * 1.01));
     }
 }

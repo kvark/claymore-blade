@@ -261,6 +261,7 @@ impl App {
         encoder.start();
         encoder.init_texture(frame.texture());
         encoder.init_texture(renderer.depth_texture());
+        renderer.poll_art(context);
         renderer.render(encoder, frame.texture_view(), &self.game);
         encoder.present(frame);
         let sp = context.submit(encoder);
