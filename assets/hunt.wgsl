@@ -83,7 +83,7 @@ const RUIN_MUD_GREY: vec3<f32> = vec3<f32>(0.69, 1.29, 2.44);
 const RUIN_GRASS_GREY: vec3<f32> = vec3<f32>(2.15, 1.08, 3.2);
 // Forest canopy sprays: share of the depth mist they always take, so the
 // crowns dissolve into the haze instead of reading as dark tufts.
-const CANOPY_MIST: f32 = 0.5;
+const CANOPY_MIST: f32 = 0.28;
 // C1 grade (Madhouse anime): cold blue-gray shadows, desaturated moss, with
 // blood red the one hue that keeps its chroma. Only the 3D scene runs this;
 // the flat HUD, hex overlays, markers and cut-ins are untouched.
@@ -628,7 +628,10 @@ fn backdrop(v: VSOut) -> vec4<f32> {
             let b0 = base + 0.06 - 0.035 * fl;
             let tw = town(xs, p.y, b0, 11.0 + fl * 7.0, 22.0 - fl * 6.0, 0.22 + 0.2 * fl);
             // The near dome repeats under 2 NDC, so one always stands in view.
-            let dome = town_dome(xs + 0.6 * fl, p.y, b0, mix(2.4 + fl * 0.9, 1.9, step(1.5, fl)), 0.04 + 0.018 * fl);
+            // The near cathedral repeats every ~2.6 NDC (wider than the
+            // screen), so one big dome with its towers always stands in view.
+            let near = step(1.5, fl);
+            let dome = town_dome(xs + 0.6 * fl, p.y, b0, mix(2.4 + fl * 0.9, 2.6, near), mix(0.04 + 0.018 * fl, 0.088, near));
             let inside = max(tw.x, dome.x);
             let fogk = 0.62 - fl * 0.28;
             var wall = mix(vec3<f32>(0.012, 0.014, 0.022), FOG_SNOW * 1.6, fogk);
@@ -636,6 +639,8 @@ fn backdrop(v: VSOut) -> vec4<f32> {
             wall = mix(wall, roof * (0.75 + 0.4 * dome.z), max(tw.y, dome.y));
             let warm = vec3<f32>(0.78, 0.46, 0.17) * (1.0 - fogk);
             wall = mix(wall, warm, max(tw.z, dome.w));
+            // The near cathedral is a lit stone mass against the darker town.
+            wall = mix(wall, vec3<f32>(0.075, 0.085, 0.115), dome.x * near * 0.55);
             col = mix(col, wall, inside);
             let fogb = exp(-pow((p.y - b0 + 0.005) / 0.035, 2.0));
             col = mix(col, mist_col * 1.1, fogb * 0.4 * (0.5 + 0.5 * vnoise(vec2<f32>(xs * 3.0 - t * 0.03, 3.0 + fl))));
@@ -733,30 +738,52 @@ fn town(x: f32, y: f32, b0: f32, seed: f32, freq: f32, lit: f32) -> vec3<f32> {
     return vec3<f32>(inside, roof, win);
 }
 
-// Domed church repeating every period NDC: drum with lit arched windows,
-// ribbed dome, lantern spike. Returns (inside, snow / lead on the dome,
-// dome light 0..1, lit window).
+// Domed cathedral repeating every period NDC: a wide nave block with a
+// lit rose window, two flanking towers with spires, a tall drum with lit
+// arched windows, a ribbed dome, lantern and cross.
+// Returns (inside, snow / lead on the dome, dome light 0..1, lit window).
 fn town_dome(x: f32, y: f32, b0: f32, period: f32, r: f32) -> vec4<f32> {
     let xd = x - (floor(x / period + 0.5) * period + 0.17 * period);
-    let drum_top = b0 + r * 2.2;
-    let drum = step(abs(xd), r * 1.15) * step(y, drum_top) * step(b0 - 0.05, y);
-    let cornice = step(abs(xd), r * 1.3) * step(abs(y - drum_top), r * 0.07);
+    let ax = abs(xd);
+    // Nave: broad block under the drum, gabled side roofs.
+    let nave_top = b0 + r * 1.5;
+    let nave = step(ax, r * 2.3) * step(y, nave_top) * step(b0 - 0.05, y);
+    let nave_roof = step(ax, r * 2.3) * step(y, nave_top + (r * 2.3 - ax) * 0.35) * step(nave_top - 0.001, y);
+    // Flanking towers.
+    let tx = abs(ax - r * 2.75);
+    let tower_top = b0 + r * 2.6;
+    let tower = step(tx, r * 0.42) * step(y, tower_top) * step(b0 - 0.05, y);
+    let tspire = step(tx, r * 0.42) * step(y, tower_top + (r * 0.42 - tx) * 2.6) * step(tower_top - 0.001, y);
+    let drum_top = b0 + r * 2.7;
+    let drum = step(ax, r * 1.15) * step(y, drum_top) * step(b0 - 0.05, y);
+    let cornice = step(ax, r * 1.3) * step(abs(y - drum_top), r * 0.07);
     let dy = y - drum_top;
     let dome = step(length(vec2<f32>(xd, dy * 0.85)), r) * step(0.0, dy);
-    let lantern = step(abs(xd), r * 0.16) * step(y, drum_top + r * 1.6) * step(drum_top + r, y);
-    let cross_bar = step(abs(xd), r * 0.12) * step(abs(y - drum_top - r * 1.75), r * 0.03);
-    let spike = step(abs(xd), r * 0.03) * step(y, drum_top + r * 2.0);
-    let inside = max(max(max(drum, cornice), dome), max(lantern, max(cross_bar, spike)));
+    let lantern = step(ax, r * 0.16) * step(y, drum_top + r * 1.6) * step(drum_top + r, y);
+    let cross_bar = step(ax, r * 0.12) * step(abs(y - drum_top - r * 1.75), r * 0.03);
+    let spike = step(ax, r * 0.03) * step(y, drum_top + r * 2.0);
+    let inside = max(max(max(max(drum, cornice), dome), max(lantern, max(cross_bar, spike))), max(max(nave, nave_roof), max(tower, tspire)));
     // Lead dome under a snow cap: ribs darken, the cap brightens up top.
     let rib = step(0.8, fract(xd / r * 2.5 + 0.5)) * 0.35;
     let snowcap = dome * (0.55 + 0.45 * smoothstep(0.2, 0.55, dy / r)) * (1.0 - rib);
+    let snowroof = max(nave_roof, tspire) * 0.85;
     let light = clamp(0.5 - xd / r * 0.5, 0.0, 1.0);
     // Arched windows round the drum, and the lantern lit.
     let wx = fract(xd / r * 1.6 + 0.5);
-    let wdy = (y - b0 - r * 0.9) / r;
+    let wdy = (y - b0 - r * 1.9) / r;
     let arch = step(abs(wx - 0.5), 0.16) * step(-0.45, wdy) * step(wdy, 0.45 - 4.0 * (wx - 0.5) * (wx - 0.5));
-    let win = max(drum * arch * step(abs(xd), r * 1.0), lantern * step(abs(xd), r * 0.08) * step(drum_top + r * 1.15, y) * step(y, drum_top + r * 1.45));
-    return vec4<f32>(inside, max(snowcap, cornice * 0.8), light, win);
+    let drum_win = drum * arch * step(ax, r * 1.0);
+    let lant_win = lantern * step(ax, r * 0.08) * step(drum_top + r * 1.15, y) * step(y, drum_top + r * 1.45);
+    // Rose window on the nave front, and tall nave windows either side.
+    let ry = y - b0 - r * 0.95;
+    let rose = step(length(vec2<f32>(xd, ry)), r * 0.2);
+    let nx = abs(abs(xd) - r * 1.35);
+    let nx2 = abs(abs(xd) - r * 0.72);
+    let nave_win2 = step(nx2, r * 0.07) * step(b0 + r * 0.35, y) * step(y, b0 + r * 1.15);
+    let nave_win = step(nx, r * 0.07) * step(b0 + r * 0.35, y) * step(y, b0 + r * 1.15);
+    let tower_win = step(tx, r * 0.07) * step(abs(fract((y - b0) / r * 1.3) - 0.5), 0.25) * step(b0 + r * 0.6, y) * step(y, tower_top - r * 0.3);
+    let win = max(max(drum_win, lant_win), max(nave * max(rose, max(nave_win, nave_win2)), tower * tower_win));
+    return vec4<f32>(inside, max(max(snowcap, cornice * 0.8), snowroof), light, win);
 }
 
 // Falling snow: three depths of small, soft flakes in screen pixels,
