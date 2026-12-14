@@ -72,6 +72,10 @@ impl Renderer {
         if k <= 0.01 {
             return;
         }
+        // A claw panel cleared early stays gone until a new claw arms.
+        if cut.kind == CutInKind::Claw && game.claw_panel_hidden() {
+            return;
+        }
         let Some(u) = combat.units.iter().find(|u| u.id == cut.unit_id) else {
             return;
         };

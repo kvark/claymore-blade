@@ -156,6 +156,8 @@ impl Game {
             };
             act(combat, action.clone(), true);
         }
+        // Any player action clears a lingering yoma claw panel (visual only).
+        self.clear_claw_panel();
         let landed = self.combat.as_ref().map(|c| c.log.len() > log_len).unwrap_or(false);
         let flash_by = actor.as_ref().map(|a| a.0.clone());
         self.juice_from_act(&before, actor, &action, log_len);
@@ -216,6 +218,7 @@ impl Game {
         if id != "flash" {
             return;
         }
+        self.clear_claw_panel();
         self.cutin = Some(beats::flash_cutin(&unit_id, self.fx.time));
         self.fx.emit_hint(0.50, 0.72, beats::FLASH_CAPTION);
     }
@@ -228,6 +231,17 @@ impl Game {
             resolve_at: self.fx.time + beats::ENEMY_WINDUP,
         });
         self.enemy_beat_at = None;
+        // The same yoma re-arming while its claw cut-in is still on screen
+        // continues that cut-in (rearm_cutin carries it), so an early clear
+        // stays in force. Any other claw arms a new cut-in and shows its panel.
+        let continues = self.cutin.as_ref().is_some_and(|c| {
+            c.kind == beats::CutInKind::Claw
+                && c.unit_id == strike.unit_id
+                && c.strength(self.fx.time) > 0.0
+        });
+        if !continues && self.fx.splash.is_none() {
+            self.claw_panel_cleared = false;
+        }
         self.cutin = Some(beats::rearm_cutin(
             self.cutin.as_ref(),
             &strike.unit_id,
@@ -1348,5 +1362,224 @@ mod tests {
         // Pressing Shift again after refocus is a fresh press.
         game.key(KeyCode::ShiftLeft, true);
         assert!(game.fast_forwarding());
+    }
+
+    #[test]
+    fn claw_panel_clears_when_clare_acts_or_a_new_cutin_or_crit_starts() {
+        // A claw cut-in on screen, panel not cleared.
+        let mut game = waiting_for_yoma(true);
+        assert_eq!(game.cutin.as_ref().map(|c| c.kind), Some(beats::CutInKind::Claw));
+        assert!(!game.claw_panel_hidden(), "panel shows while the claw winds up");
+
+        // Crit starts: splash rising edge clears the panel, and it stays cleared after the splash ends.
+        game.fx.splash = Some(crate::fx::Splash { x: 0.5, y: 0.5, life: 1.0, kill: false });
+        assert!(game.fx.splash.is_some());
+        game.watch_crit_for_claw_panel();
+        assert!(game.claw_panel_hidden(), "crit start clears the claw panel");
+        game.fx.splash = None;
+        game.watch_crit_for_claw_panel();
+        assert!(game.claw_panel_hidden(), "stays cleared after the crit");
+
+        // A new claw arms: a new start, so its panel shows again.
+        let mut game = waiting_for_yoma(true);
+        game.clear_claw_panel();
+        assert!(game.claw_panel_hidden());
+        let yoma = game.enemy_tell.as_ref().unwrap().unit_id.clone();
+        // Let the cleared claw finish, then the same yoma arms its next claw for real.
+        let end = game.cutin.as_ref().unwrap().end();
+        while game.fx.time < end + 0.05 {
+            game.tick(1.0 / 60.0);
+        }
+        game.enemy_tell = None;
+        game.arm_enemy_tell(IntendedStrike { unit_id: yoma.clone(), skill_id: "claw".into(), hex: Axial::new(3, 3) });
+        assert!(!game.claw_panel_hidden(), "a new claw cut-in shows its panel");
+
+        // A new FLASH cut-in clears the claw panel that was on screen.
+        let mut game = waiting_for_yoma(true);
+        game.arm_flash_cutin(&PlayerAction::Skill { id: "flash".into(), hex: Axial::new(5, 3) }, Some("raki".into()));
+        assert_eq!(game.cutin.as_ref().map(|c| c.kind), Some(beats::CutInKind::Flash));
+        assert!(game.claw_panel_cleared, "FLASH start clears the claw panel");
+
+        // Clare acts (WAIT is a player action): panel clears.
+        let mut game = adjacent_yoma(true);
+        game.cutin = Some(beats::rearm_cutin(None, "yoma-0", game.fx.time - 0.3, beats::ENEMY_WINDUP));
+        game.cutin.as_mut().unwrap().strike_at = game.fx.time + 5.0;
+        assert!(!game.claw_panel_hidden());
+        if game.combat_input_open() {
+            game.combat_act(PlayerAction::Wait);
+            assert!(game.claw_panel_hidden(), "Clare's action clears the claw panel");
+        } else {
+            panic!("input not open");
+        }
+    }
+
+    #[test]
+    fn claw_panel_stays_cleared_through_rearms_on_the_real_paburo_timeline() {
+        // Real Paburo save, real enemy pacing: ticks only, no hand-set splash or cut-in.
+        let raw = include_str!("testdata/a9841f1-paburo-raki-combat.json");
+        let p = crate::game::save::parse_save(raw).unwrap();
+        let mut game = Game::new();
+        game.world = p.world;
+        game.combat = p.combat;
+        game.reset_enemy_pacing();
+        game.mode = Mode::Combat;
+        let dt = 1.0 / 60.0;
+        let live = |g: &Game| g.cutin.as_ref().is_some_and(|c| c.kind == beats::CutInKind::Claw && c.strength(g.fx.time) > 0.5);
+        let advance = |g: &mut Game| {
+            if g.combat_input_open() {
+                g.combat_act(PlayerAction::Wait);
+            }
+            g.tick(dt);
+        };
+        let mut rearms_total = 0;
+        while !live(&game) {
+            advance(&mut game);
+            assert!(game.fx.time < 30.0, "a claw cut-in arms");
+        }
+        for _ in 0..12 {
+            advance(&mut game);
+        }
+        assert!(live(&game));
+        assert!(!game.claw_panel_hidden());
+        // Clare's crit starts: the crit splash (deferred to the strike frame
+        // when a strike gate is open), picked up by the tick's rising edge.
+        game.fx.emit_outcome(0.5, 0.5, "solid", 9);
+        let mut guard = 0;
+        while game.fx.splash.is_none() && guard < 120 {
+            advance(&mut game);
+            guard += 1;
+        }
+        assert!(game.fx.splash.is_some(), "crit splash appears");
+        advance(&mut game);
+        assert!(game.claw_panel_hidden(), "panel cleared on the crit");
+        // The same yoma re-arms its claw through the real arming path while
+        // the cut-in is still on screen: rearm_cutin recomputes `start`.
+        let before = game.cutin.clone().unwrap();
+        let hex = game.enemy_tell.as_ref().map(|t| t.hex).unwrap_or(Axial::new(3, 3));
+        game.arm_enemy_tell(IntendedStrike { unit_id: before.unit_id.clone(), skill_id: "claw".into(), hex });
+        let after = game.cutin.clone().unwrap();
+        assert_eq!(after.unit_id, before.unit_id);
+        assert!(after.start != before.start || after.strike_at != before.strike_at, "rearm changes the cut-in timing");
+        rearms_total += 1;
+        assert!(game.claw_panel_hidden(), "cleared claw panel stays hidden after the same yoma re-arms");
+        for _ in 0..20 {
+            game.tick(dt);
+            if let Some(c) = game.cutin.as_ref() {
+                if c.kind == beats::CutInKind::Claw && c.strength(game.fx.time) > 0.01 {
+                    assert!(game.claw_panel_hidden(), "stays hidden while the re-armed claw plays");
+                }
+            }
+        }
+        let _ = rearms_total;
+        // Once that claw cut-in is gone, the next claw shows its panel.
+        let mut waited = 0;
+        while game.cutin.as_ref().is_some_and(|c| c.kind == beats::CutInKind::Claw) && waited < 900 {
+            game.tick(dt);
+            waited += 1;
+        }
+        while !live(&game) && waited < 1800 {
+            if game.combat_input_open() {
+                game.combat_act(PlayerAction::Wait);
+            }
+            game.tick(dt);
+            waited += 1;
+        }
+        assert!(live(&game), "a later claw cut-in arms");
+        assert!(!game.claw_panel_hidden(), "a new claw cut-in shows its panel");
+    }
+
+    #[test]
+    fn claw_panel_hide_and_crit_crescent_share_the_splash_signal_on_the_real_paburo_timeline() {
+        // Real Paburo save, driven only by ticks and player input: no
+        // emit_outcome and no direct arm_enemy_tell. The crit crescent
+        // (chrome::crit_splash) and the crit silhouette (draw_crit_art) draw
+        // exactly while `fx.splash` is set, and `claw_panel_hidden` hides a
+        // live claw panel exactly while `fx.splash` is set (or it was cleared
+        // earlier). So on every tick where a claw panel could be on screen and
+        // the crescent draws, the panel must be hidden.
+        let raw = include_str!("testdata/a9841f1-paburo-raki-combat.json");
+        let p = crate::game::save::parse_save(raw).unwrap();
+        let mut game = Game::new();
+        game.world = p.world;
+        game.combat = p.combat;
+        game.reset_enemy_pacing();
+        game.mode = Mode::Combat;
+        let dt = 1.0 / 60.0;
+        let claw_live = |g: &Game| {
+            g.cutin.as_ref().is_some_and(|c| {
+                c.kind == beats::CutInKind::Claw && c.strength(g.fx.time) * c.takeover(g.fx.time) > 0.01
+            })
+        };
+        let mut claw_ticks = 0;
+        let mut splash_ticks = 0;
+        let mut overlap_ticks = 0;
+        let mut last_act = -10.0f32;
+        // The save's rolls miss until about round 37, so drive long enough
+        // for real hits and crits.
+        for _ in 0..24000 {
+            let Some(combat) = game.combat.as_ref() else { break };
+            if combat.over.is_some() {
+                break;
+            }
+            if game.combat_input_open() && game.fx.time - last_act > 0.0 {
+                if let Some((id, side)) = current_unit(combat).map(|u| (u.id.clone(), u.side)) {
+                    if side == Side::Player {
+                        last_act = game.fx.time;
+                        if id == "clare" {
+                            let clare = combat.units.iter().find(|u| u.id == "clare").unwrap().clone();
+                            let foe = combat
+                                .units
+                                .iter()
+                                .filter(|u| u.side == Side::Enemy && !u.dead)
+                                .min_by_key(|u| crate::hex::hex_distance(u.origin, clare.origin))
+                                .cloned();
+                            if let Some(f) = foe {
+                                if crate::hex::hex_distance(f.origin, clare.origin) <= 1 && clare.ap > 0 {
+                                    game.combat_act(PlayerAction::Skill { id: "cut".into(), hex: f.origin });
+                                } else if clare.ap > 0 {
+                                    let mut best = clare.origin;
+                                    let mut bd = crate::hex::hex_distance(f.origin, clare.origin);
+                                    for n in crate::hex::hex_neighbors(clare.origin) {
+                                        let d = crate::hex::hex_distance(n, f.origin);
+                                        if d < bd && combat.units.iter().all(|u| u.dead || u.origin != n) {
+                                            bd = d;
+                                            best = n;
+                                        }
+                                    }
+                                    if best != clare.origin {
+                                        game.combat_act(PlayerAction::Move(best));
+                                    } else {
+                                        game.combat_act(PlayerAction::Wait);
+                                    }
+                                } else {
+                                    game.combat_act(PlayerAction::Wait);
+                                }
+                            }
+                        } else {
+                            game.combat_act(PlayerAction::Wait);
+                        }
+                    }
+                }
+            }
+            game.tick(dt);
+            let live = claw_live(&game);
+            if live {
+                claw_ticks += 1;
+            }
+            if game.fx.splash.is_some() {
+                splash_ticks += 1;
+                if live {
+                    overlap_ticks += 1;
+                }
+                let claw = game.cutin.as_ref().is_some_and(|c| c.kind == beats::CutInKind::Claw);
+                assert!(
+                    !claw || game.claw_panel_hidden(),
+                    "claw panel hidden on every tick the crit crescent draws (t={:.3})",
+                    game.fx.time
+                );
+            }
+        }
+        assert!(claw_ticks > 0, "claw cut-ins played on the real timeline");
+        assert!(splash_ticks > 0, "a crit splash happened on the real timeline");
     }
 }

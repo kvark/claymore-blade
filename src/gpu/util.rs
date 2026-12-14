@@ -96,7 +96,7 @@ pub(super) fn upload_rgba(context: &gpu::Context, name: &str, width: u32, height
     // that can sample the texture, so queue order keeps it correct. The
     // staging buffer and encoder stay alive until the copy has finished
     // (retire_uploads), then they are freed.
-    PENDING_UPLOADS.with(|p| p.borrow_mut().push(PendingUpload { encoder, buffer: upload, sync: sp }));
+    PENDING_UPLOADS.with(|p| p.borrow_mut().push(PendingUpload { encoder, buffer: upload, sync: sp, #[cfg(target_arch = "wasm32")] age: 0 }));
     GpuTex { texture, view, aspect: width as f32 / height.max(1) as f32 }
 }
 
@@ -128,6 +128,9 @@ struct PendingUpload {
     encoder: gpu::CommandEncoder,
     buffer: gpu::Buffer,
     sync: gpu::SyncPoint,
+    /// Frames this upload has waited in the pending list (wasm only).
+    #[cfg(target_arch = "wasm32")]
+    age: u32,
 }
 
 thread_local! {
@@ -135,9 +138,15 @@ thread_local! {
 }
 
 /// Free staging buffers of uploads whose copy the GPU has finished.
-/// Native polls with a zero timeout (never blocks); wasm has no fences, but
-/// its queue runs in order and the browser keeps submitted resources alive,
-/// so a couple of frames later is safe. Call once per frame.
+/// Native polls with a zero timeout (never blocks). Wasm has no fences, and
+/// Blade's GLES backend deletes the GL buffer immediately in destroy_buffer
+/// without tracking submitted work, so wasm keeps each upload's staging
+/// buffer and encoder for WASM_UPLOAD_KEEP_FRAMES frames after submit
+/// before freeing them. Call once per frame.
+/// Frames a wasm upload's staging buffer and encoder stay alive after submit.
+#[cfg(target_arch = "wasm32")]
+const WASM_UPLOAD_KEEP_FRAMES: u32 = 3;
+
 pub(super) fn retire_uploads(context: &gpu::Context) {
     PENDING_UPLOADS.with(|p| {
         let mut p = p.borrow_mut();
@@ -148,7 +157,8 @@ pub(super) fn retire_uploads(context: &gpu::Context) {
             #[cfg(target_arch = "wasm32")]
             let done = {
                 let _ = (&context, &u.sync);
-                true
+                u.age += 1;
+                u.age >= WASM_UPLOAD_KEEP_FRAMES
             };
             if done {
                 context.destroy_command_encoder(&mut u.encoder);
