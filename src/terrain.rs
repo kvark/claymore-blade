@@ -367,17 +367,15 @@ fn wall(b: &mut Builder) {
 }
 
 fn rubble(b: &mut Builder) {
-    for i in 0..11u32 {
+    for i in 0..7u32 {
         let a = h(i * 5) * std::f32::consts::TAU;
         let r = 0.15 + 0.5 * h(i * 5 + 1);
         let e = [0.12 + 0.12 * h(i * 5 + 2), 0.08 + 0.08 * h(i * 5 + 3), 0.1 + 0.1 * h(i * 5 + 4)];
         b.boxy([r * a.cos(), e[1], r * a.sin()], e, a, 0.5 * (h(i + 70) - 0.5));
     }
-    b.tube(&[([-0.1, 0.18, 0.4], 0.18, 0.18), ([-0.1, 0.4, 0.4], 0.17, 0.17)], 8, 0.0, 0.12, 3);
-    // A carved slab (relief panel) lying tilted, and a broken column drum.
+    b.tube(&[([-0.1, 0.18, 0.4], 0.18, 0.18), ([-0.1, 0.4, 0.4], 0.17, 0.17)], 6, 0.0, 0.12, 3);
+    // A carved slab (relief panel) lying tilted.
     b.boxy([0.25, 0.1, -0.4], [0.42, 0.07, 0.26], 0.5, 0.18);
-    b.boxy([0.25, 0.17, -0.4], [0.16, 0.03, 0.14], 0.5, 0.18);
-    b.tube(&[([-0.5, 0.0, -0.25], 0.2, 0.2), ([-0.5, 0.26, -0.25], 0.19, 0.19)], 9, 0.0, 0.1, 9);
 }
 
 fn trunk(b: &mut Builder) {
@@ -417,16 +415,27 @@ fn canopy(b: &mut Builder) {
     // at the bottom, so the crown reads as a full spruce rather than a
     // bare pole.
     let whorls = 5u32;
-    let per = 5u32;
     for w in 0..whorls {
         let k = w as f32 / (whorls - 1) as f32;
-        let y0 = 2.35 + 2.1 * k;
+        let y0 = 2.2 + 2.25 * k;
+        // Lower rings are denser (7 boughs) and broader, so the skirt of
+        // the crown reads as a solid conifer mass rather than bare spokes.
+        let per = if w < 2 { 7u32 } else { 5u32 };
         for j in 0..per {
-            let i = w * per + j;
+            let i = w * 7 + j;
             let a = (j as f32 + 0.5 * (w % 2) as f32) / per as f32 * std::f32::consts::TAU + 0.4 * h(600 + i);
-            let len = (1.35 - 0.95 * k) * (0.85 + 0.3 * h(620 + i));
-            let width = 0.17 - 0.07 * k;
+            let len = (1.45 - 1.0 * k) * (0.85 + 0.3 * h(620 + i));
+            let width = 0.30 - 0.18 * k;
             b.spray([0.03 + 0.04 * a.cos(), y0, 0.02 + 0.04 * a.sin()], a, len, width, 640 + i);
+        }
+        // A second, shorter ring between the lower whorls fills the gaps.
+        if w < 2 {
+            for j in 0..per {
+                let i = 100 + w * 7 + j;
+                let a = (j as f32 + 0.5 * ((w + 1) % 2) as f32) / per as f32 * std::f32::consts::TAU + 0.3 * h(700 + i);
+                let len = (1.05 - 0.5 * k) * (0.85 + 0.3 * h(720 + i));
+                b.spray([0.03 + 0.04 * a.cos(), y0 + 0.28, 0.02 + 0.04 * a.sin()], a, len, 0.22 - 0.06 * k, 740 + i);
+            }
         }
     }
     // Leader: a small upright tuft at the tip.
@@ -453,15 +462,15 @@ fn statue(b: &mut Builder) {
             ([0.02, 1.75, 0.0], 0.22, 0.17),
             ([0.02, 1.9, 0.0], 0.1, 0.09),
         ],
-        8,
+        6,
         0.0,
         0.18,
         77,
     );
     // Raised arm, snapped at the elbow.
-    b.tube(&[([0.2, 1.45, 0.08], 0.07, 0.07), ([0.42, 1.85, 0.12], 0.05, 0.05)], 5, 0.0, 0.25, 5);
+    b.tube(&[([0.2, 1.45, 0.08], 0.07, 0.07), ([0.42, 1.85, 0.12], 0.05, 0.05)], 4, 0.0, 0.25, 5);
     // Fallen head / carved chunk at the foot.
-    b.blob([0.42, 0.2, -0.32], [0.13, 0.12, 0.12], 810);
+    b.boxy([0.42, 0.11, -0.32], [0.12, 0.11, 0.11], 0.6, 0.2);
 }
 
 fn rock(b: &mut Builder) {
@@ -547,7 +556,7 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
             let hash = h(id + 33);
             let density = match biome {
                 Biome::Forest => 0.42,
-                Biome::Ruins => 0.30,
+                Biome::Ruins => 0.28,
                 Biome::Snow => 0.28,
             };
             if roll > density {
@@ -585,7 +594,7 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
                         },
                     );
                     // Fallen masonry scattered beside the standing stones.
-                    if h(id + 51) < 0.3 {
+                    if h(id + 51) < 0.2 {
                         out.push(Placed { hex, prop: Prop::Rubble, hash: h(id + 52) });
                     }
                 }
