@@ -214,6 +214,7 @@ impl Renderer {
             format,
             kit,
             kit_ranges: kit_mesh.ranges,
+            portraits: super::portrait_art::PortraitArt::new(),
         }
     }
 }
