@@ -113,7 +113,9 @@ impl Renderer {
             rc.draw(first, count, 0, 1);
             // Canopy sprays fade into the mist: an ink contour would bring
             // back the dark tuft read (and they are the busiest mesh).
-            if prop != Prop::Canopy {
+            // Low rubble piles sit in the fog at the board edge; skipping
+            // their contour keeps the denser ruins within the draw budget.
+            if prop != Prop::Canopy && prop != Prop::Rubble {
                 rc.bind(1, &HuntDraw { locals: nest::ink_hull_px(locals, PROP_HULL_PX) });
                 rc.draw(first, count, 0, 1);
             }

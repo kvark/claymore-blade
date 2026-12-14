@@ -547,7 +547,7 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
             let hash = h(id + 33);
             let density = match biome {
                 Biome::Forest => 0.42,
-                Biome::Ruins => 0.36,
+                Biome::Ruins => 0.30,
                 Biome::Snow => 0.28,
             };
             if roll > density {
@@ -585,7 +585,7 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
                         },
                     );
                     // Fallen masonry scattered beside the standing stones.
-                    if h(id + 51) < 0.55 {
+                    if h(id + 51) < 0.3 {
                         out.push(Placed { hex, prop: Prop::Rubble, hash: h(id + 52) });
                     }
                 }
