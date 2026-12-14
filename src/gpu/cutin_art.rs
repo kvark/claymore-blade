@@ -137,6 +137,7 @@ impl Renderer {
     /// Upload any cut-in textures the background bake finished (call once
     /// per frame before render; cheap when nothing is pending).
     pub fn poll_art(&mut self, context: &gpu::Context) {
+        super::util::retire_uploads(context);
         let Some(bake) = self.ink_bake.as_mut() else {
             return;
         };
@@ -169,7 +170,15 @@ impl Renderer {
             return;
         }
         let f = s.frame() as f32;
-        let (pos, a) = crit_art_rect(s.x, s.frame(), w, h);
+        // Stable corner: Clare's screen side (she is the Claymore whose cut
+        // the silhouette shows), not the hit x, which can cross 0.5 mid-fight
+        // and flip the corner.
+        let clare_x = game
+            .combat
+            .as_ref()
+            .and_then(|c| c.units.iter().find(|u| u.id == "clare").or_else(|| c.units.iter().find(|u| u.side == crate::combat::Side::Player)))
+            .map_or(0.0, |u| game.hex_screen(core_hex(u))[0]);
+        let (pos, a) = crit_art_rect(clare_x, s.x, s.frame(), w, h);
         self.blit_uv(rc, self.tex(inkart::CRIT_ART), self.sampler, pos, [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, a]);
         // A short hairline streak across the contact point (frames 0-1 only):
         // thin enough that the bodies stay readable under it.
@@ -190,15 +199,21 @@ pub(crate) const CRIT_ART_H: f32 = 0.30;
 pub(crate) const CRIT_STREAK_W: f32 = 0.20;
 
 /// Where the crit silhouette sits, [x, y, w, h] normalized, and its alpha
-/// for a splash frame at (hit_x, ..): in the top corner away from the hit
-/// (so it points its blade across the board), sliding in from the edge on
-/// the impact frame. It stays clear of the hit point and the turn strip.
-pub(crate) fn crit_art_rect(hit_x: f32, frame: u32, w: f32, h: f32) -> ([f32; 4], f32) {
+/// for a splash frame: in the top corner on Clare's side (clare_x), sliding
+/// in from the edge on the impact frame. Keyed off Clare's side, so it never
+/// jumps sides when the hit moves across the middle. If that corner would
+/// cover the hit (Clare standing under it), it takes the other corner.
+pub(crate) fn crit_art_rect(clare_x: f32, hit_x: f32, frame: u32, w: f32, h: f32) -> ([f32; 4], f32) {
     let ph = CRIT_ART_H;
     let pw = ph * h / w.max(1.0);
     let slide = [0.03, 0.01, 0.0][(frame as usize).min(2)];
     let alpha = [1.0, 0.85, 0.6][(frame as usize).min(2)];
-    let x = if hit_x > 0.5 { 0.015 - slide } else { 1.0 - pw - 0.015 + slide };
+    let left = |slide: f32| 0.015 - slide;
+    let right = |slide: f32| 1.0 - pw - 0.015 + slide;
+    let on_left = clare_x < 0.5;
+    let covers = |x: f32| hit_x >= x - 0.02 && hit_x <= x + pw + 0.02;
+    let x = if on_left { left(slide) } else { right(slide) };
+    let x = if covers(x) { if on_left { right(slide) } else { left(slide) } } else { x };
     ([x, 0.09, pw, ph], alpha)
 }
 
@@ -253,15 +268,29 @@ mod tests {
     #[test]
     fn crit_silhouette_stays_in_a_corner_clear_of_the_hit() {
         let (w, h) = (1280.0, 800.0);
-        for (hit_x, hit_y) in [(0.2f32, 0.5f32), (0.5, 0.5), (0.8, 0.5), (0.3, 0.3), (0.7, 0.45)] {
+        for (clare_x, hit_x, hit_y) in [(0.2f32, 0.5f32, 0.5f32), (0.5, 0.5, 0.5), (0.8, 0.5, 0.5), (0.3, 0.3, 0.3), (0.7, 0.45, 0.45), (0.3, 0.8, 0.5)] {
             for f in 0..3 {
-                let (r, a) = crit_art_rect(hit_x, f, w, h);
+                let (r, a) = crit_art_rect(clare_x, hit_x, f, w, h);
                 assert!(a > 0.0 && r[3] <= 0.31, "small: {r:?}");
                 let inside = hit_x >= r[0] && hit_x <= r[0] + r[2] && hit_y >= r[1] && hit_y <= r[1] + r[3];
                 assert!(!inside, "covers the hit at ({hit_x},{hit_y}) frame {f}: {r:?}");
                 assert!(r[0] + r[2] > 0.0 && r[0] < 1.0, "on screen");
             }
         }
+    }
+
+    #[test]
+    fn crit_corner_follows_clares_side_not_the_hit() {
+        let (w, h) = (1280.0, 800.0);
+        // Hit moving across the middle never flips the corner while Clare stays put.
+        let (l0, _) = crit_art_rect(0.3, 0.45, 0, w, h);
+        for hit_x in [0.2, 0.49, 0.51, 0.7, 0.9] {
+            let (r, _) = crit_art_rect(0.3, hit_x, 0, w, h);
+            assert_eq!(r[0] < 0.5, l0[0] < 0.5, "same corner for hit {hit_x}");
+        }
+        let (l, _) = crit_art_rect(0.3, 0.6, 0, w, h);
+        let (r, _) = crit_art_rect(0.7, 0.4, 0, w, h);
+        assert!(l[0] < 0.5 && r[0] > 0.5, "Clare left -> left corner, Clare right -> right corner");
     }
 
     #[test]
@@ -295,7 +324,7 @@ mod tests {
             assert_eq!(px.len() as u32, w * h * 4);
             k
         }).collect();
-        assert_eq!(keys.len(), 5);
+        assert_eq!(keys.len(), 6);
         // Background bake hands every texture over.
         let mut bake = inkart::Bake::start();
         let mut got = 0;
@@ -306,6 +335,24 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(got, 5);
+        assert_eq!(got, 6);
+    }
+
+    #[test]
+    fn sliced_bake_matches_the_whole_bake_and_hands_every_texture_over() {
+        let whole = inkart::bake_all();
+        let mut bake = inkart::Bake::start_sliced();
+        let mut got = Vec::new();
+        let mut polls = 0;
+        while !bake.done() && polls < 2000 {
+            got.extend(bake.poll());
+            polls += 1;
+        }
+        assert_eq!(got.len(), whole.len());
+        assert!(polls > 120 + whole.len() * 3, "sliced over many polls: {polls}");
+        for (a, b) in whole.iter().zip(got.iter()) {
+            assert_eq!((a.0, a.1, a.2), (b.0, b.1, b.2));
+            assert!(a.3 == b.3, "{} differs between whole and sliced bake", a.0);
+        }
     }
 }

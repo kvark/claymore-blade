@@ -236,7 +236,7 @@ impl Game {
         ));
         self.fx.play_clip(&strike.unit_id, crate::fx::FightClip::Slash);
         if !self.enemy_tell_announced {
-            self.fx.emit_hint(0.50, 0.72, "YOMA REACHES");
+            self.fx.emit_hint(beats::YOMA_CAPTION[0], beats::YOMA_CAPTION[1], "YOMA REACHES");
             self.enemy_tell_announced = true;
         }
     }
@@ -344,7 +344,7 @@ impl Game {
                             self.fx.play_clip(&id, crate::fx::FightClip::Slash);
                         }
                         if !self.enemy_tell_announced {
-                            self.fx.emit_hint(0.50, 0.72, "YOMA REACHES");
+                            self.fx.emit_hint(beats::YOMA_CAPTION[0], beats::YOMA_CAPTION[1], "YOMA REACHES");
                             self.enemy_tell_announced = true;
                         }
                     }

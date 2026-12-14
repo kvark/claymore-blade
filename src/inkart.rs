@@ -21,12 +21,29 @@ const BLOOD: Rgba = [0.42, 0.02, 0.03, 1.0];
 const YOMA_SKIN: Rgba = [0.36, 0.32, 0.29, 1.0];
 const YOMA_EYE: Rgba = [0.95, 0.78, 0.18, 1.0];
 
+thread_local! {
+    /// Set while a sliced bake records a job's drawing calls.
+    static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// RGBA canvas (premultiplied while painting).
 pub struct Canvas {
     pub w: u32,
     pub h: u32,
     s: f32,
     px: Vec<[f32; 4]>,
+    /// Rows [y0, y1) this canvas rasterises (a band of a sliced bake).
+    rows: (i32, i32),
+    /// Some: drawing calls are recorded here instead of rasterised.
+    ops: Option<Vec<Op>>,
+}
+
+type Paint = Box<dyn Fn(f32, f32) -> Rgba>;
+
+/// One recorded drawing call (see Canvas::recorder).
+enum Op {
+    Fill(Vec<P>, Paint),
+    Clip(Vec<P>),
 }
 
 /// Coverage of one shape over its pixel bounding box.
@@ -40,7 +57,37 @@ struct Mask {
 
 impl Canvas {
     pub fn new(w: u32, h: u32, design_w: f32) -> Self {
-        Self { w, h, s: w as f32 / design_w, px: vec![[0.0; 4]; (w * h) as usize] }
+        Self { w, h, s: w as f32 / design_w, px: vec![[0.0; 4]; (w * h) as usize], rows: (0, h as i32), ops: None }
+    }
+
+    /// Canvas::new, or a recorder while a sliced bake records a job.
+    fn make(w: u32, h: u32, design_w: f32) -> Self {
+        if RECORDING.with(|r| r.get()) {
+            Self::recorder(w, h, design_w)
+        } else {
+            Self::new(w, h, design_w)
+        }
+    }
+
+    /// A canvas that records its drawing calls instead of rasterising, so
+    /// the picture can be replayed a band of rows at a time (wasm bake).
+    fn recorder(w: u32, h: u32, design_w: f32) -> Self {
+        let mut c = Self::new(w, h, design_w);
+        c.px = Vec::new();
+        c.ops = Some(Vec::new());
+        c
+    }
+
+    /// Replay the recorded calls of rec into rows [y0, y1) of this canvas.
+    fn replay(&mut self, rec: &Canvas, y0: i32, y1: i32) {
+        self.rows = (y0.max(0), y1.min(self.h as i32));
+        for op in rec.ops.iter().flatten() {
+            match op {
+                Op::Fill(pts, paint) => self.raster_fill(pts, paint.as_ref()),
+                Op::Clip(pts) => self.clip(pts),
+            }
+        }
+        self.rows = (0, self.h as i32);
     }
 
     fn mask(&self, pts: &[P]) -> Option<Mask> {
@@ -54,9 +101,9 @@ impl Canvas {
             hi = [hi[0].max(p[0]), hi[1].max(p[1])];
         }
         let x0 = (lo[0].floor() as i32).max(0);
-        let y0 = (lo[1].floor() as i32).max(0);
+        let y0 = (lo[1].floor() as i32).max(self.rows.0);
         let x1 = (hi[0].ceil() as i32 + 1).min(self.w as i32);
-        let y1 = (hi[1].ceil() as i32 + 1).min(self.h as i32);
+        let y1 = (hi[1].ceil() as i32 + 1).min(self.rows.1);
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
@@ -94,7 +141,17 @@ impl Canvas {
     }
 
     /// Paint a shape with a colour picked per pixel from design coords.
-    pub fn fill_with(&mut self, pts: &[P], paint: impl Fn(f32, f32) -> Rgba) {
+    pub fn fill_with(&mut self, pts: &[P], paint: impl Fn(f32, f32) -> Rgba + 'static) {
+        if let Some(ops) = self.ops.as_mut() {
+            if pts.len() >= 3 {
+                ops.push(Op::Fill(pts.to_vec(), Box::new(paint)));
+            }
+            return;
+        }
+        self.raster_fill(pts, &paint);
+    }
+
+    fn raster_fill(&mut self, pts: &[P], paint: &dyn Fn(f32, f32) -> Rgba) {
         let Some(m) = self.mask(pts) else { return };
         for y in 0..m.h {
             for x in 0..m.w {
@@ -115,13 +172,13 @@ impl Canvas {
     }
 
     pub fn fill(&mut self, pts: &[P], c: Rgba) {
-        self.fill_with(pts, |_, _| c);
+        self.fill_with(pts, move |_, _| c);
     }
 
     /// Screentone dots on a 45-degree pixel grid; cover is the ink area 0..1.
-    pub fn tone(&mut self, pts: &[P], c: Rgba, pitch: f32, cover: impl Fn(f32, f32) -> f32) {
+    pub fn tone(&mut self, pts: &[P], c: Rgba, pitch: f32, cover: impl Fn(f32, f32) -> f32 + 'static) {
         let s = self.s;
-        self.fill_with(pts, |x, y| {
+        self.fill_with(pts, move |x, y| {
             let (px, py) = (x * s, y * s);
             let g = [(px + py) * 0.7071 / pitch, (px - py) * 0.7071 / pitch];
             let f = [g[0] - g[0].floor() - 0.5, g[1] - g[1].floor() - 0.5];
@@ -135,7 +192,7 @@ impl Canvas {
     pub fn hatch(&mut self, pts: &[P], c: Rgba, angle: f32, gap: f32, width: f32) {
         let (ca, sa) = (angle.cos(), angle.sin());
         let s = self.s;
-        self.fill_with(pts, |x, y| {
+        self.fill_with(pts, move |x, y| {
             let v = (x * -sa + y * ca) / gap;
             let d = (v - v.round()).abs() * gap * s;
             [c[0], c[1], c[2], c[3] * (width * s * 0.5 - d + 0.5).clamp(0.0, 1.0)]
@@ -152,10 +209,10 @@ impl Canvas {
     }
 
     /// Fill a shape, but only inside another shape (eyes: iris in the lids).
-    pub fn fill_in(&mut self, pts: &[P], clipper: &[P], paint: impl Fn(f32, f32) -> Rgba) {
+    pub fn fill_in(&mut self, pts: &[P], clipper: &[P], paint: impl Fn(f32, f32) -> Rgba + 'static) {
         let Some(m) = self.mask(clipper) else { return };
         let s = self.s;
-        self.fill_with(pts, |x, y| {
+        self.fill_with(pts, move |x, y| {
             let (lx, ly) = ((x * s) as i32 - m.x0, (y * s) as i32 - m.y0);
             let k = if lx < 0 || ly < 0 || lx >= m.w || ly >= m.h { 0.0 } else { m.cov[(ly * m.w + lx) as usize].min(1.0) };
             let c = paint(x, y);
@@ -178,8 +235,12 @@ impl Canvas {
 
     /// Keep only what lies inside a shape (alpha scaled by its coverage).
     pub fn clip(&mut self, pts: &[P]) {
+        if let Some(ops) = self.ops.as_mut() {
+            ops.push(Op::Clip(pts.to_vec()));
+            return;
+        }
         let m = self.mask(pts);
-        for y in 0..self.h as i32 {
+        for y in self.rows.0..self.rows.1 {
             for x in 0..self.w as i32 {
                 let c = m.as_ref().map_or(0.0, |m| {
                     let (lx, ly) = (x - m.x0, y - m.y0);
@@ -319,17 +380,17 @@ const SLANT: f32 = 70.0;
 /// FLASH: Clare in close-up, silver eyes over the high collar and pauldron,
 /// the greatsword cutting across a paper panel full of focus lines.
 pub fn clare_flash(px_w: u32) -> Canvas {
-    let mut cv = Canvas::new(px_w, (px_w as f32 * PANEL_H / PANEL_W) as u32, PANEL_W);
+    let mut cv = Canvas::make(px_w, (px_w as f32 * PANEL_H / PANEL_W) as u32, PANEL_W);
     let frame = panel(PANEL_W, PANEL_H, SLANT);
     cv.fill(&frame, PAPER);
-    cv.tone(&frame, [0.55, 0.58, 0.64, 1.0], 5.0, |x, _| ((x - 520.0) / 480.0).clamp(0.0, 1.0) * 0.55);
+    cv.tone(&frame, [0.55, 0.58, 0.64, 1.0], 5.0, move |x, _| ((x - 520.0) / 480.0).clamp(0.0, 1.0) * 0.55);
     focus_lines(&mut cv, [330.0, 190.0], 230.0, 900.0, 90, INK, 11);
     // Pauldrons and the body suit.
     let body = bez(&[[120.0, 420.0], [140.0, 360.0], [200.0, 330.0], [270.0, 318.0], [330.0, 312.0], [400.0, 320.0], [450.0, 340.0], [500.0, 360.0], [520.0, 400.0], [530.0, 420.0]], 10);
     cv.fill(&body, ARMOR);
     let suit = bez(&[[255.0, 420.0], [262.0, 370.0], [275.0, 340.0], [300.0, 330.0], [330.0, 330.0], [352.0, 345.0], [362.0, 420.0]], 8);
     cv.fill(&suit, [0.88, 0.87, 0.85, 1.0]);
-    cv.tone(&suit, INK, 4.0, |x, _| ((x - 300.0) / 60.0).clamp(0.0, 1.0) * 0.5);
+    cv.tone(&suit, INK, 4.0, move |x, _| ((x - 300.0) / 60.0).clamp(0.0, 1.0) * 0.5);
     let pl = bez(&[[95.0, 420.0], [100.0, 360.0], [150.0, 318.0], [230.0, 322.0], [275.0, 330.0], [282.0, 372.0], [262.0, 420.0]], 12);
     cv.fill(&pl, ARMOR);
     cv.hatch(&pl, [0.0, 0.0, 0.0, 0.7], 0.9, 7.0, 2.2);
@@ -350,7 +411,7 @@ pub fn clare_flash(px_w: u32) -> Canvas {
     // Neck and the high black collar.
     let neck = vec![[290.0, 250.0], [352.0, 262.0], [348.0, 320.0], [292.0, 316.0]];
     cv.fill(&neck, SKIN);
-    cv.tone(&neck, INK, 4.0, |_, y| (1.0 - (y - 250.0) / 40.0).clamp(0.0, 1.0) * 0.7);
+    cv.tone(&neck, INK, 4.0, move |_, y| (1.0 - (y - 250.0) / 40.0).clamp(0.0, 1.0) * 0.7);
     let collar = bez(&[[280.0, 292.0], [310.0, 300.0], [340.0, 302.0], [362.0, 294.0], [366.0, 320.0], [368.0, 340.0], [364.0, 352.0], [330.0, 362.0], [300.0, 360.0], [276.0, 352.0], [274.0, 330.0], [276.0, 310.0], [280.0, 292.0]], 6);
     cv.fill(&collar, [0.05, 0.05, 0.06, 1.0]);
     cv.stroke(&bez(&[[282.0, 300.0], [310.0, 308.0], [340.0, 309.0], [362.0, 301.0]], 8), 1.0, 2.5, 1.0, [0.45, 0.46, 0.5, 1.0]);
@@ -367,8 +428,8 @@ pub fn clare_flash(px_w: u32) -> Canvas {
     cv.fill(&face, SKIN);
     // Cel shadow on the far cheek and a hard shadow under the jaw.
     let shade = bez(&[[244.0, 160.0], [262.0, 190.0], [268.0, 230.0], [300.0, 268.0], [280.0, 262.0], [252.0, 240.0], [238.0, 205.0], [238.0, 175.0], [244.0, 160.0]], 8);
-    cv.tone(&shade, INK, 4.0, |_, _| 0.45);
-    cv.tone(&[[300.0, 276.0], [346.0, 298.0], [372.0, 268.0], [330.0, 282.0]], INK, 4.0, |_, _| 0.6);
+    cv.tone(&shade, INK, 4.0, move |_, _| 0.45);
+    cv.tone(&[[300.0, 276.0], [346.0, 298.0], [372.0, 268.0], [330.0, 282.0]], INK, 4.0, move |_, _| 0.6);
     cv.outline(&face, 3.0);
     // Cheekbone crease and the jaw line, inked sharper.
     cv.stroke(&[[392.0, 232.0], [376.0, 262.0], [358.0, 282.0], [346.0, 298.0]], 1.0, 4.5, 2.0, INK);
@@ -383,13 +444,13 @@ pub fn clare_flash(px_w: u32) -> Canvas {
         let white = bez(&[[cx - rw, cy + 3.0], [cx - rw * 0.4, cy - 8.0], [cx + rw * 0.5, cy - 9.0], [cx + rw, cy - 5.0], [cx + rw * 0.5, cy + 6.0], [cx - rw * 0.3, cy + 7.0], [cx - rw, cy + 3.0]], 8);
         cv.fill(&white, BONE);
         let iris = ellipse([cx + rw * 0.22, cy - 1.0], rw * 0.36, 9.5, 0.0);
-        cv.fill_in(&iris, &white, |_, y| {
+        cv.fill_in(&iris, &white, move |_, y| {
             let t = ((y - (cy - 10.0)) / 19.0).clamp(0.0, 1.0);
             [SILVER[0] * (0.42 + 0.58 * t), SILVER[1] * (0.42 + 0.58 * t), SILVER[2] * (0.5 + 0.5 * t), 1.0]
         });
-        cv.fill_in(&ellipse([cx + rw * 0.22, cy - 1.0], 2.8, 5.2, 0.0), &white, |_, _| [0.06, 0.07, 0.1, 1.0]);
+        cv.fill_in(&ellipse([cx + rw * 0.22, cy - 1.0], 2.8, 5.2, 0.0), &white, move |_, _| [0.06, 0.07, 0.1, 1.0]);
         let ring = ellipse([cx + rw * 0.22, cy - 1.0], rw * 0.36, 9.5, 0.0);
-        cv.fill_in(&stroke_ring(&ring, 1.6), &white, |_, _| INK);
+        cv.fill_in(&stroke_ring(&ring, 1.6), &white, move |_, _| INK);
         cv.fill(&ellipse([cx + rw * 0.3, cy - 4.0], 2.0, 1.7, 0.0), [1.0, 1.0, 1.0, 1.0]);
         // Heavy flat upper lid ending in a sharp outer flick; thin lower lid.
         let lid = bez(&[[cx - rw - 3.0, cy + 4.0], [cx - rw * 0.4, cy - 11.0], [cx + rw * 0.5, cy - 12.0], [cx + rw + 3.0, cy - 6.0]], 12);
@@ -415,7 +476,7 @@ pub fn clare_flash(px_w: u32) -> Canvas {
         [226.0, 245.0], [210.0, 232.0], [200.0, 210.0]], 8);
     cv.fill(&bang, HAIR);
     let crown = bez(&[[215.0, 150.0], [230.0, 80.0], [300.0, 50.0], [360.0, 50.0], [410.0, 52.0], [440.0, 100.0], [440.0, 140.0], [410.0, 100.0], [330.0, 80.0], [215.0, 150.0]], 8);
-    cv.tone(&crown, [0.5, 0.45, 0.32, 1.0], 4.0, |_, _| 0.35);
+    cv.tone(&crown, [0.5, 0.45, 0.32, 1.0], 4.0, move |_, _| 0.35);
     // Hair gloss band and strand lines.
     cv.stroke(&bez(&[[250.0, 70.0], [300.0, 52.0], [360.0, 50.0], [410.0, 62.0]], 10), 1.0, 9.0, 1.0, [1.0, 0.99, 0.94, 0.9]);
     for (a, b, c) in [([260.0, 60.0], [250.0, 100.0], [258.0, 118.0]), ([300.0, 40.0], [296.0, 90.0], [306.0, 114.0]), ([350.0, 36.0], [350.0, 90.0], [364.0, 116.0]), ([400.0, 40.0], [410.0, 100.0], [420.0, 126.0]), ([225.0, 90.0], [210.0, 150.0], [214.0, 220.0]), ([430.0, 70.0], [446.0, 120.0], [440.0, 190.0])] {
@@ -430,7 +491,7 @@ pub fn clare_flash(px_w: u32) -> Canvas {
     let (nx, ny) = (-uy, ux);
     let at = |t: f32, o: f32| [h0[0] + ux * t + nx * o, h0[1] + uy * t + ny * o];
     let blade = vec![at(40.0, -24.0), at(len - 60.0, -20.0), at(len, 0.0), at(len - 60.0, 20.0), at(40.0, 24.0)];
-    cv.fill_with(&blade, |x, y| {
+    cv.fill_with(&blade, move |x, y| {
         let o = (x - h0[0]) * nx + (y - h0[1]) * ny;
         let k = if o < 0.0 { 1.0 } else { 0.72 };
         [STEEL[0] * k, STEEL[1] * k, STEEL[2] * k, 1.0]
@@ -496,13 +557,13 @@ fn clawed_finger(cv: &mut Canvas, base: P, angle: f32, lens: [f32; 3], curl: f32
 /// stretched over the skull, a heavy knuckled hand with hooked talons
 /// reaching across the frame.
 pub fn yoma_claw(px_w: u32) -> Canvas {
-    let mut cv = Canvas::new(px_w, (px_w as f32 * PANEL_H / PANEL_W) as u32, PANEL_W);
+    let mut cv = Canvas::make(px_w, (px_w as f32 * PANEL_H / PANEL_W) as u32, PANEL_W);
     let frame = panel(PANEL_W, PANEL_H, SLANT);
-    cv.fill_with(&frame, |x, _| {
+    cv.fill_with(&frame, move |x, _| {
         let t = (x / PANEL_W).clamp(0.0, 1.0);
         [BLOOD[0] * (0.5 + 0.7 * t), BLOOD[1], BLOOD[2], 1.0]
     });
-    cv.tone(&frame, INK, 5.0, |x, _| ((620.0 - x) / 620.0).clamp(0.0, 1.0) * 0.6);
+    cv.tone(&frame, INK, 5.0, move |x, _| ((620.0 - x) / 620.0).clamp(0.0, 1.0) * 0.6);
     focus_lines(&mut cv, [704.0, 190.0], 210.0, 1000.0, 80, [0.98, 0.92, 0.85, 0.9], 29);
     let hair_col: Rgba = [0.17, 0.13, 0.10, 1.0];
     // Wild ragged hair flying out behind the skull: long jagged strands.
@@ -554,7 +615,7 @@ pub fn yoma_claw(px_w: u32) -> Canvas {
         let socket = ellipse([cx, 172.0], 40.0, 22.0, 0.32 * s);
         cv.fill(&socket, [0.06, 0.03, 0.03, 1.0]);
         let eye = bez(&[[cx - 32.0, 168.0 + 8.0 * s], [cx - 8.0, 158.0], [cx + 12.0, 160.0], [cx + 32.0, 170.0 - 8.0 * s], [cx + 8.0, 182.0], [cx - 12.0, 182.0], [cx - 32.0, 168.0 + 8.0 * s]], 8);
-        cv.fill_with(&eye, |x, y| {
+        cv.fill_with(&eye, move |x, y| {
             let d = (((x - cx) / 28.0).powi(2) + ((y - 171.0) / 11.0).powi(2)).sqrt();
             let k = (1.25 - d).clamp(0.45, 1.0);
             [YOMA_EYE[0] * k + 0.05, YOMA_EYE[1] * k, YOMA_EYE[2] * k, 1.0]
@@ -641,7 +702,7 @@ pub const CRIT_W: f32 = 600.0;
 /// on the front leg, greatsword swept up-right at the end of a cut, a
 /// tattered cape streaming back behind her, bone rim light on every edge.
 pub fn crit_slash(px_w: u32) -> Canvas {
-    let mut cv = Canvas::new(px_w, px_w, CRIT_W);
+    let mut cv = Canvas::make(px_w, px_w, CRIT_W);
     let limb = |pts: &[P], a: f32, b: f32, c: f32| stroke_poly(pts, a, b, c);
     // Cape: flows back along the diagonal, ragged hem, two torn tails.
     let mut cape = bez(&[[338.0, 188.0], [290.0, 166.0], [200.0, 188.0], [110.0, 236.0]], 12);
@@ -701,7 +762,7 @@ pub fn crit_slash(px_w: u32) -> Canvas {
 
 /// Crescent sword-slash streak (white, tapered), aspect 2:1.
 pub fn slash_streak(px_w: u32) -> Canvas {
-    let mut cv = Canvas::new(px_w, px_w / 2, 1000.0);
+    let mut cv = Canvas::make(px_w, px_w / 2, 1000.0);
     let arc = bez(&[[20.0, 470.0], [300.0, 340.0], [650.0, 150.0], [990.0, 20.0]], 40);
     cv.stroke(&arc, 0.0, 70.0, 0.0, [0.75, 0.80, 0.90, 0.35]);
     cv.stroke(&arc, 0.0, 34.0, 0.0, [1.0, 1.0, 1.0, 0.95]);
@@ -717,17 +778,18 @@ pub const PANEL_FLASH: &str = "inkart/panel-flash";
 
 /// The cut-in panel silhouette in white (tinted per hit at draw time).
 pub fn panel_flash(px_w: u32) -> Canvas {
-    let mut cv = Canvas::new(px_w, (px_w as f32 * PANEL_H / PANEL_W) as u32, PANEL_W);
+    let mut cv = Canvas::make(px_w, (px_w as f32 * PANEL_H / PANEL_W) as u32, PANEL_W);
     cv.fill(&panel(PANEL_W, PANEL_H, SLANT), [1.0, 1.0, 1.0, 1.0]);
     cv
 }
 
 type Job = (&'static str, fn() -> Canvas);
 /// Cut-in textures in the order they are needed (FLASH first).
-const JOBS: [Job; 5] = [
+const JOBS: [Job; 6] = [
     (FLASH_ART, || clare_flash(960)),
     (CLAW_ART, || yoma_claw(960)),
     (CRIT_ART, || crit_slash(480)),
+    (BRUSH_ART, || crit_brush(BRUSH_TEX_W)),
     (SLASH_ART, || slash_streak(800)),
     (PANEL_FLASH, || panel_flash(250)),
 ];
@@ -746,21 +808,56 @@ pub fn bake_all() -> Vec<Baked> {
     JOBS.iter().map(bake_job).collect()
 }
 
+/// Rows of a sliced bake done per poll. A 960x384 panel is ~10 slices of
+/// this, so each poll stays a few ms instead of one 0.1-0.15 s hitch.
+const SLICE_ROWS: i32 = 40;
+
+/// A job recorded once, then rasterised a band of rows per step.
+struct Sliced {
+    rec: Canvas,
+    out: Canvas,
+    row: i32,
+}
+
+impl Sliced {
+    fn start(job: &Job) -> Self {
+        RECORDING.with(|r| r.set(true));
+        let rec = (job.1)();
+        RECORDING.with(|r| r.set(false));
+        let out = Canvas::new(rec.w, rec.h, rec.w as f32 / rec.s);
+        Self { rec, out, row: 0 }
+    }
+
+    /// Rasterise the next band; Some when the texture is complete.
+    fn step(&mut self, key: &'static str) -> Option<Baked> {
+        let end = (self.row + SLICE_ROWS).min(self.out.h as i32);
+        self.out.replay(&self.rec, self.row, end);
+        self.row = end;
+        if self.row >= self.out.h as i32 {
+            Some((key, self.out.w, self.out.h, self.out.rgba8()))
+        } else {
+            None
+        }
+    }
+}
+
 /// Off-the-startup-path bake. Native: a background thread sends each
-/// texture as it finishes. Wasm has no threads, so it bakes one texture per
-/// poll after a short warm-up, spreading the cost over later frames.
+/// texture as it finishes. Wasm has no threads, so after a short warm-up it
+/// records one job per poll and then rasterises it SLICE_ROWS rows per
+/// poll, spreading each texture's cost over several frames.
 pub struct Bake {
     #[cfg(not(target_arch = "wasm32"))]
     rx: std::sync::mpsc::Receiver<Baked>,
-    #[cfg(target_arch = "wasm32")]
     next: usize,
-    #[cfg(target_arch = "wasm32")]
     warmup: u32,
+    sliced: Option<Sliced>,
+    /// Slice the bake by rows on this (native) build too: tests only.
+    force_sliced: bool,
     done: bool,
 }
 
 /// Frames the wasm build waits before it starts baking.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 const WASM_WARMUP: u32 = 120;
 
 impl Bake {
@@ -777,17 +874,46 @@ impl Bake {
                     }
                 }
             });
-            Self { rx, done: false }
+            Self { rx, next: 0, warmup: 0, sliced: None, force_sliced: false, done: false }
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Self { next: 0, warmup: WASM_WARMUP, done: false }
+            Self { next: 0, warmup: WASM_WARMUP, sliced: None, force_sliced: true, done: false }
         }
+    }
+
+    /// The wasm slicing path, for native tests.
+    #[cfg(test)]
+    pub fn start_sliced() -> Self {
+        let mut b = Self::start();
+        b.force_sliced = true;
+        b.warmup = WASM_WARMUP;
+        b
+    }
+
+    fn slicing(&self) -> bool {
+        cfg!(target_arch = "wasm32") || self.force_sliced
     }
 
     /// Textures that finished since the last poll.
     pub fn poll(&mut self) -> Vec<Baked> {
         let mut out = Vec::new();
+        if self.slicing() {
+            if self.warmup > 0 {
+                self.warmup -= 1;
+            } else if let Some(sl) = self.sliced.as_mut() {
+                if let Some(b) = sl.step(JOBS[self.next].0) {
+                    out.push(b);
+                    self.sliced = None;
+                    self.next += 1;
+                }
+            } else if self.next < JOBS.len() {
+                // Recording (geometry + call list) is cheap next to rasterising.
+                self.sliced = Some(Sliced::start(&JOBS[self.next]));
+            }
+            self.done = self.next >= JOBS.len();
+            return out;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         loop {
             match self.rx.try_recv() {
@@ -798,16 +924,6 @@ impl Bake {
                     break;
                 }
             }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if self.warmup > 0 {
-                self.warmup -= 1;
-            } else if self.next < JOBS.len() {
-                out.push(bake_job(&JOBS[self.next]));
-                self.next += 1;
-            }
-            self.done = self.next >= JOBS.len();
         }
         out
     }
@@ -824,4 +940,134 @@ fn stroke_ring(pts: &[P], wdt: f32) -> Vec<P> {
     p.push(pts[0]);
     p.push(pts[1 % pts.len()]);
     stroke_poly(&p, wdt, wdt, wdt)
+}
+
+/// Baked crit brush crescent (replaces the axis-aligned square stamps of
+/// chrome::brush_arc, whose ragged edge stair-stepped at 1280x800).
+pub const BRUSH_ART: &str = "inkart/brush";
+/// Texture width in pixels.
+pub const BRUSH_TEX_W: u32 = 768;
+/// Texture box around the hit, in screen heights: [x0, y0, x1, y1] with the
+/// hit at (0, 0). chrome.rs places the blit from these.
+pub const BRUSH_BOX: [f32; 4] = [-0.56, -0.34, 0.18, 0.10];
+const BRUSH_R: f32 = 0.21;
+const BRUSH_T: f32 = 0.034;
+const BRUSH_A0: f32 = 2.7;
+const BRUSH_A1: f32 = 0.30;
+const BRUSH_RED: Rgba = [0.50, 0.008, 0.012, 1.0];
+
+fn brush_taper(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u.powf(1.5) * (1.0 - u).powf(0.3) / 0.4438
+}
+
+/// Smooth 1-D value noise in -1..1.
+fn vnoise(x: f32, seed: u32) -> f32 {
+    let i = x.floor();
+    let f = x - i;
+    let f = f * f * (3.0 - 2.0 * f);
+    let h = |k: f32| hash((k as i32 as u32).wrapping_mul(374761393).wrapping_add(seed.wrapping_mul(668265263))) * 2.0 - 1.0;
+    h(i) * (1.0 - f) + h(i + 1.0) * f
+}
+
+/// Centre line point and outward radial normal at u along the crescent,
+/// in screen-height units with the hit at the origin.
+fn brush_at(u: f32, lane: f32) -> (P, P) {
+    let c = [-BRUSH_R * BRUSH_A1.cos(), BRUSH_R * BRUSH_A1.sin()];
+    let a = BRUSH_A0 + (BRUSH_A1 - BRUSH_A0) * u;
+    let n = [a.cos(), -a.sin()];
+    let rr = BRUSH_R + lane;
+    ([c[0] + rr * n[0], c[1] + rr * n[1]], n)
+}
+
+/// Outline of a brush ribbon: half-width scale * taper, ragged edges from
+/// smooth noise (outer edge rougher), offset lane from the centre line.
+fn brush_ribbon(scale: f32, lane: f32, rough: f32, seed: u32, n: usize) -> Vec<P> {
+    let mut outer = Vec::with_capacity(n + 1);
+    let mut inner = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let u = i as f32 / n as f32;
+        let t = BRUSH_T * 0.5 * scale * brush_taper(u);
+        let (p, nm) = brush_at(u, lane);
+        // Raggedness grows toward the tail (dry brush) and fades at the head.
+        let dry = 0.35 + 0.65 * (1.0 - u);
+        let ro = rough * dry * (0.6 * vnoise(u * 9.0, seed) + 0.4 * vnoise(u * 23.0, seed + 7));
+        let ri = rough * dry * 0.7 * (0.6 * vnoise(u * 11.0, seed + 3) + 0.4 * vnoise(u * 29.0, seed + 11));
+        let ho = (t * (1.0 + ro)).max(0.0);
+        let hi = (t * (1.0 + ri)).max(0.0);
+        outer.push([p[0] + nm[0] * ho, p[1] + nm[1] * ho]);
+        inner.push([p[0] - nm[0] * hi, p[1] - nm[1] * hi]);
+    }
+    inner.reverse();
+    outer.extend(inner);
+    outer
+}
+
+/// Crit crescent as ink: soft anti-aliased edges, ink halo with a ragged
+/// dry edge, loaded red body, dark dried core, bristle streaks and a few
+/// thin flyaway hairs off the tail. Drawn for a normal crit; kills scale
+/// the blit by 1.3.
+pub fn crit_brush(px_w: u32) -> Canvas {
+    let [x0, y0, x1, y1] = BRUSH_BOX;
+    let dw = (x1 - x0) * 1000.0;
+    let px_h = (px_w as f32 * (y1 - y0) / (x1 - x0)).round() as u32;
+    let mut cv = Canvas::make(px_w, px_h, dw);
+    let d = |p: P| [(p[0] - x0) * 1000.0, (p[1] - y0) * 1000.0];
+    let ribbon = |scale, lane, rough, seed| -> Vec<P> { brush_ribbon(scale, lane, rough, seed, 160).into_iter().map(d).collect() };
+    let ink = |a: f32| [0.0, 0.0, 0.0, a];
+    let red = |a: f32| [BRUSH_RED[0], BRUSH_RED[1], BRUSH_RED[2], a];
+    // Ink halo, ragged.
+    cv.fill(&ribbon(1.55, 0.0, 0.30, 1), ink(0.7));
+    // Loaded red body.
+    cv.fill(&ribbon(1.0, 0.0, 0.16, 5), red(0.96));
+    // Bristle streaks: thin lanes, broken into runs, lighter toward the tail.
+    for (li, lane) in [-1.05f32, -0.75, -0.45, 0.4, 0.7, 1.0, 1.25].into_iter().enumerate() {
+        let n = 120;
+        let mut top: Vec<P> = Vec::new();
+        let mut bot: Vec<P> = Vec::new();
+        for i in 0..=n {
+            let u = i as f32 / n as f32;
+            let hsh = hash((li as u32) * 131 + (i as u32 / 6) * 17 + 9);
+            let gap = hsh < 0.30 + 0.45 * (1.0 - u) || i == n;
+            if !gap {
+                let t = BRUSH_T * 0.065 * brush_taper(u) * (0.8 + 0.4 * vnoise(u * 15.0, li as u32));
+                let (p, nm) = brush_at(u, lane * BRUSH_T);
+                top.push(d([p[0] + nm[0] * t, p[1] + nm[1] * t]));
+                bot.push(d([p[0] - nm[0] * t, p[1] - nm[1] * t]));
+            }
+            if gap && !top.is_empty() {
+                let mut poly = top.clone();
+                bot.reverse();
+                poly.append(&mut bot);
+                if poly.len() >= 3 {
+                    cv.fill(&poly, red(0.85));
+                }
+                top.clear();
+                bot.clear();
+            }
+        }
+    }
+    // Dark dried core, slightly toward the inner edge.
+    cv.fill(&ribbon(0.42, -BRUSH_T * 0.12, 0.08, 9), [0.16, 0.0, 0.003, 0.8]);
+    // Flyaway hairs: thin tapered strokes lifting off the outer edge of the
+    // tail half, following the stroke.
+    for k in 0..7u32 {
+        let u0 = 0.08 + 0.07 * k as f32 + 0.03 * hash(k * 3 + 1);
+        let len = 0.10 + 0.08 * hash(k * 5 + 2);
+        let lift = 0.010 + 0.012 * hash(k * 7 + 3);
+        let side = if k % 3 == 2 { -1.0 } else { 1.0 };
+        let mut pts = Vec::new();
+        for j in 0..=10 {
+            let f = j as f32 / 10.0;
+            let u = u0 + len * f;
+            let (p, nm) = brush_at(u, 0.0);
+            let off = side * (BRUSH_T * 1.3 * brush_taper(u) + lift * f);
+            pts.push(d([p[0] + nm[0] * off, p[1] + nm[1] * off]));
+        }
+        let poly = stroke_poly(&pts, 1.6, 1.0, 0.0);
+        if poly.len() >= 3 {
+            cv.fill(&poly, if k % 2 == 0 { red(0.8) } else { ink(0.6) });
+        }
+    }
+    cv
 }
