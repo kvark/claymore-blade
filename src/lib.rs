@@ -19,6 +19,7 @@ pub mod hud;
 pub mod io;
 pub mod inkart;
 pub mod iso;
+pub mod mapart;
 pub mod prism;
 pub mod rng;
 pub mod skel;

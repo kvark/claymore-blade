@@ -1,37 +1,6 @@
 use super::*;
 use std::{mem, ptr};
 
-pub(super) fn loc_prop(id: &str, kind: &str) -> &'static str {
-    match id {
-        "doga" => "kenney/prop/well.png",
-        "stora" => "kenney/prop/house.png",
-        "hanel" => "kenney/prop/church.png",
-        "shire" => "kenney/prop/tower.png",
-        "paburo" => "kenney/prop/pine.png",
-        "lacroa" => "kenney/prop/farm.png",
-        "gonal" => "kenney/prop/tent.png",
-        "pieta" => "kenney/prop/castle.png",
-        "maw" => "kenney/prop/ruins.png",
-        "sutafu" => "kenney/prop/tower.png",
-        _ => match kind {
-            "village" => "kenney/prop/house.png",
-            "city" => "kenney/prop/church.png",
-            "shrine" => "kenney/prop/tower.png",
-            "wild" => "kenney/prop/pine.png",
-            "keep" => "kenney/prop/castle.png",
-            _ => "kenney/prop/house.png",
-        },
-    }
-}
-
-pub(super) fn prop_size(kind: &str) -> (f32, f32) {
-    match kind {
-        "city" | "keep" | "office" => (0.055, 0.07),
-        "wild" => (0.04, 0.06),
-        _ => (0.045, 0.055),
-    }
-}
-
 pub(super) fn upload_slice<T: Copy>(context: &gpu::Context, name: &str, data: &[T]) -> gpu::Buffer {
     let bytes = (data.len() * mem::size_of::<T>()) as u64;
     let buf = context.create_buffer(gpu::BufferDesc {
@@ -47,6 +16,16 @@ pub(super) fn upload_slice<T: Copy>(context: &gpu::Context, name: &str, data: &[
 }
 
 pub(super) fn upload_rgba(context: &gpu::Context, name: &str, width: u32, height: u32, px: &[u8]) -> GpuTex {
+    upload_rgba_as(context, name, width, height, px, gpu::TextureFormat::Rgba8Unorm)
+}
+
+/// Colour art authored as on-screen sRGB bytes (the world map): sampled
+/// decoded, so the sRGB swapchain encodes it back to what was painted.
+pub(super) fn upload_rgba_srgb(context: &gpu::Context, name: &str, width: u32, height: u32, px: &[u8]) -> GpuTex {
+    upload_rgba_as(context, name, width, height, px, gpu::TextureFormat::Rgba8UnormSrgb)
+}
+
+fn upload_rgba_as(context: &gpu::Context, name: &str, width: u32, height: u32, px: &[u8], format: gpu::TextureFormat) -> GpuTex {
     let extent = gpu::Extent {
         width,
         height,
@@ -54,7 +33,7 @@ pub(super) fn upload_rgba(context: &gpu::Context, name: &str, width: u32, height
     };
     let texture = context.create_texture(gpu::TextureDesc {
         name,
-        format: gpu::TextureFormat::Rgba8Unorm,
+        format,
         size: extent,
         dimension: gpu::TextureDimension::D2,
         array_layer_count: 1,
@@ -67,7 +46,7 @@ pub(super) fn upload_rgba(context: &gpu::Context, name: &str, width: u32, height
         texture,
         gpu::TextureViewDesc {
             name,
-            format: gpu::TextureFormat::Rgba8Unorm,
+            format,
             dimension: gpu::ViewDimension::D2,
             subresources: &Default::default(),
         },
