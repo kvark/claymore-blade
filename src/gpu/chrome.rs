@@ -298,33 +298,15 @@ impl Renderer {
         // with an ink edge, dry-brush bristles and thrown droplets.
         let hit = [s.x, s.y];
         let k = if s.kill { 1.3 } else { 1.0 };
-        let thick = BRUSH_THICK * k;
-        let radius = BRUSH_RADIUS * k;
         let px = 1.0 / h.max(1.0);
-        // One stack buffer is reused for every pass (no per-call Vec).
-        let mut buf = [[0.0f32; 4]; BRUSH_STEPS];
-        // Ink halo with a ragged edge, loaded red body, dark dried core.
-        let n = brush_arc(&mut buf, hit, radius, thick * 1.55, aspect, 0.0, 0.35);
-        for r in &buf[..n] {
-            self.rect(rc, *r, ink(0.7));
-        }
-        let n = brush_arc(&mut buf, hit, radius, thick, aspect, 0.0, 0.22);
-        for r in &buf[..n] {
-            self.rect(rc, *r, red(0.96));
-        }
-        let n = brush_arc(&mut buf, hit, radius, thick * 0.42, aspect, -thick * 0.12, 0.1);
-        for r in &buf[..n] {
-            self.rect(rc, *r, [0.16 * fade, 0.0, 0.003, 0.8 * fade]);
-        }
-        // Dry-brush bristles: broken arcs either side of the stroke.
-        for (i, lane) in BRUSH_LANES.into_iter().enumerate() {
-            let n = brush_arc(&mut buf, hit, radius, thick * 0.26, aspect, lane * thick, 0.0);
-            for (j, r) in buf[..n].iter().enumerate() {
-                if bristle_gap(i, j) {
-                    continue;
-                }
-                self.rect(rc, *r, red(0.85));
-            }
+        // The crescent itself is the baked ink texture (inkart::crit_brush):
+        // anti-aliased soft edges and smooth ragged bristles, instead of
+        // axis-aligned square stamps that stair-stepped at 1280x800.
+        if self.images.contains_key(crate::inkart::BRUSH_ART) {
+            let [x0, y0, x1, y1] = crate::inkart::BRUSH_BOX;
+            let (bw, bh) = ((x1 - x0) * k, (y1 - y0) * k);
+            let pos = [hit[0] + x0 * k * aspect, hit[1] + y0 * k, bw * aspect, bh];
+            self.blit_uv(rc, self.tex(crate::inkart::BRUSH_ART), self.sampler, pos, [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, fade]);
         }
         // Impact: a small ink-backed blood knot right at the hit.
         splat(rc, hit[0], hit[1], 0.11 * k, true, ink(0.5));
@@ -346,54 +328,6 @@ impl Renderer {
             splat(rc, hit[0] + a.cos() * r * aspect, hit[1] - a.sin() * r, d, i % 2 == 0, red(0.9));
         }
     }
-}
-
-/// Ink-brush crescent: radius (screen heights) of the swing arc, peak stroke
-/// thickness, sweep angles (rad, screen-up positive; the arc ends at the hit),
-/// steps along it, and the bristle lanes (offsets in stroke thicknesses).
-pub(super) const BRUSH_RADIUS: f32 = 0.21;
-pub(super) const BRUSH_THICK: f32 = 0.034;
-pub(super) const BRUSH_A0: f32 = 2.7;
-pub(super) const BRUSH_A1: f32 = 0.30;
-pub(super) const BRUSH_STEPS: usize = 72;
-const BRUSH_LANES: [f32; 7] = [-1.05, -0.75, -0.45, 0.4, 0.7, 1.0, 1.25];
-
-/// Crescent taper along the stroke: hairline tail, loaded near the head
-/// (peak at u = 0.83), quick lift-off at the very end. Peak = 1.
-pub(super) fn brush_taper(u: f32) -> f32 {
-    let u = u.clamp(0.0, 1.0);
-    u.powf(1.5) * (1.0 - u).powf(0.3) / 0.4438
-}
-
-/// Squares (normalized x, y, w, h) stamping a tapered brush stroke along an
-/// arc that ends exactly at the hit; lane offsets it radially and rough
-/// (0..1) jitters stamp size and position for a ragged brush edge. Writes
-/// into the caller's buffer and returns how many stamps are valid.
-pub(super) fn brush_arc(out: &mut [[f32; 4]; BRUSH_STEPS], hit: [f32; 2], radius: f32, thick: f32, aspect: f32, lane: f32, rough: f32) -> usize {
-    let (a0, a1) = (BRUSH_A0, BRUSH_A1);
-    let c = [hit[0] - radius * a1.cos() * aspect, hit[1] + radius * a1.sin()];
-    let rr = radius + lane;
-    let mut n = 0;
-    for i in 0..BRUSH_STEPS {
-        let u = (i as f32 + 0.5) / BRUSH_STEPS as f32;
-        let j = ((i as f32 * 12.9898).sin() * 43_758.547).fract().abs() - 0.5;
-        let t = thick * brush_taper(u) * (1.0 + rough * j);
-        if t <= 0.0005 {
-            continue;
-        }
-        let a = a0 + (a1 - a0) * u;
-        let (x, y) = (c[0] + rr * a.cos() * aspect, c[1] - rr * a.sin());
-        let wob = rough * j * thick * 0.35;
-        out[n] = [x - t * aspect * 0.5, y - t * 0.5 + wob, t * aspect, t];
-        n += 1;
-    }
-    n
-}
-
-/// Broken dry-brush bristles: a fixed hash leaves gaps, more toward the tail.
-fn bristle_gap(lane: usize, step: usize) -> bool {
-    let hsh = ((lane as f32 * 7.31 + step as f32 * 1.97).sin() * 43_758.547).fract().abs();
-    hsh < 0.35 + 0.4 * (1.0 - step as f32 / BRUSH_STEPS as f32)
 }
 
 /// Steps per diagonal cut (axis-aligned rects stair-stepped along the line).
@@ -581,24 +515,16 @@ mod tests {
     }
 
     #[test]
-    fn brush_arc_is_a_tapered_crescent_ending_at_the_hit() {
-        let hit = [0.5, 0.5];
-        let mut buf = [[0.0f32; 4]; BRUSH_STEPS];
-        let n = brush_arc(&mut buf, hit, BRUSH_RADIUS, BRUSH_THICK, 0.6, 0.0, 0.0);
-        let arc: Vec<[f32; 4]> = buf[..n].to_vec();
-        assert!(arc.len() > BRUSH_STEPS / 2);
-        let mid = |r: &[f32; 4]| [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5];
-        let last = mid(arc.last().unwrap());
-        assert!((last[0] - 0.5).abs() < 0.02 && (last[1] - 0.5).abs() < 0.02, "ends at the hit");
-        // Swings over the top: its highest point is well above the hit.
-        assert!(arc.iter().map(|r| mid(r)[1]).fold(1.0, f32::min) < 0.5 - BRUSH_RADIUS * 0.5);
-        // Tail is a hairline, the head is loaded.
-        assert!(arc[0][3] < arc[arc.len() * 4 / 5][3] * 0.3);
-        assert!((brush_taper(0.833) - 1.0).abs() < 0.01 && brush_taper(0.0) == 0.0);
-        // Rough edges stay within a bounded wobble and are bolder than before.
-        assert!(BRUSH_THICK >= 0.03);
-        let n = brush_arc(&mut buf, hit, BRUSH_RADIUS, BRUSH_THICK, 0.6, 0.0, 0.3);
-        assert!(buf[..n].iter().all(|r| r[3] <= BRUSH_THICK * 1.16));
-        assert!(arc.iter().all(|r| r[3] <= BRUSH_THICK * 1.01));
+    fn baked_crit_brush_is_a_crescent_ending_at_the_hit_with_soft_edges() {
+        let cv = crate::inkart::crit_brush(crate::inkart::BRUSH_TEX_W);
+        let [x0, y0, x1, y1] = crate::inkart::BRUSH_BOX;
+        // Pixel of a point in screen heights relative to the hit.
+        let px = |x: f32, y: f32| (((x - x0) / (x1 - x0) * cv.w as f32) as u32, ((y - y0) / (y1 - y0) * cv.h as f32) as u32);
+        let (hx, hy) = px(-0.012, -0.004);
+        assert!(cv.alpha(hx, hy) > 0.5, "the head reaches the hit");
+        assert!(cv.alpha(2, 2) < 0.01 && cv.alpha(cv.w - 2, cv.h - 2) < 0.01, "clear corners");
+        // Soft edges: some pixels are partially covered (anti-aliased), not only 0/1.
+        let partial = (0..cv.w).flat_map(|x| (0..cv.h).map(move |y| (x, y))).filter(|&(x, y)| { let a = cv.alpha(x, y); a > 0.05 && a < 0.95 }).count();
+        assert!(partial > 200, "anti-aliased edges, got {partial}");
     }
 }

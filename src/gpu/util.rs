@@ -92,12 +92,11 @@ pub(super) fn upload_rgba(context: &gpu::Context, name: &str, width: u32, height
         transfer.copy_buffer_to_texture(upload.into(), width * 4, texture.into(), extent);
     }
     let sp = context.submit(&mut encoder);
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = context.wait_for(&sp, !0);
-    #[cfg(target_arch = "wasm32")]
-    let _ = sp;
-    context.destroy_command_encoder(&mut encoder);
-    context.destroy_buffer(upload);
+    // No CPU wait: the copy is submitted on the same queue before any frame
+    // that can sample the texture, so queue order keeps it correct. The
+    // staging buffer and encoder stay alive until the copy has finished
+    // (retire_uploads), then they are freed.
+    PENDING_UPLOADS.with(|p| p.borrow_mut().push(PendingUpload { encoder, buffer: upload, sync: sp }));
     GpuTex { texture, view, aspect: width as f32 / height.max(1) as f32 }
 }
 
@@ -123,4 +122,55 @@ pub(super) fn make_depth(context: &gpu::Context, size: gpu::Extent) -> (gpu::Tex
         },
     );
     (texture, view)
+}
+
+struct PendingUpload {
+    encoder: gpu::CommandEncoder,
+    buffer: gpu::Buffer,
+    sync: gpu::SyncPoint,
+}
+
+thread_local! {
+    static PENDING_UPLOADS: std::cell::RefCell<Vec<PendingUpload>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Free staging buffers of uploads whose copy the GPU has finished.
+/// Native polls with a zero timeout (never blocks); wasm has no fences, but
+/// its queue runs in order and the browser keeps submitted resources alive,
+/// so a couple of frames later is safe. Call once per frame.
+pub(super) fn retire_uploads(context: &gpu::Context) {
+    PENDING_UPLOADS.with(|p| {
+        let mut p = p.borrow_mut();
+        let mut keep = Vec::new();
+        for mut u in p.drain(..) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let done = matches!(context.wait_for(&u.sync, 0), Ok(true));
+            #[cfg(target_arch = "wasm32")]
+            let done = {
+                let _ = (&context, &u.sync);
+                true
+            };
+            if done {
+                context.destroy_command_encoder(&mut u.encoder);
+                context.destroy_buffer(u.buffer);
+            } else {
+                keep.push(u);
+            }
+        }
+        *p = keep;
+    });
+}
+
+/// Wait for and free every pending upload (shutdown).
+pub(super) fn finish_uploads(context: &gpu::Context) {
+    PENDING_UPLOADS.with(|p| {
+        for mut u in p.borrow_mut().drain(..) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = context.wait_for(&u.sync, !0);
+            #[cfg(target_arch = "wasm32")]
+            let _ = &context;
+            context.destroy_command_encoder(&mut u.encoder);
+            context.destroy_buffer(u.buffer);
+        }
+    });
 }
