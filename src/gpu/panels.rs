@@ -41,7 +41,7 @@ impl Renderer {
             let y = 0.18 + row * 0.32;
             self.ink_plate(&mut rc, [x, y, 0.20, 0.28], w, h);
             let portrait = [x + 0.03, y + 0.02, 0.14, 0.18];
-            self.blit(&mut rc, self.tex(wr.portrait), portrait, [1.0; 4]);
+            self.blit(&mut rc, self.painted_portrait(wr.portrait), portrait, [1.0; 4]);
             self.tone_shade(&mut rc, portrait, 0.4, chrome::TONE_INK, w, h);
             self.steel_frame(&mut rc, portrait, w, h);
             self.text(&mut rc, wr.name, x + 0.02, y + 0.21, font::fit(wr.name, 0.012, CODEX_TEXT_W));
@@ -63,6 +63,9 @@ impl Renderer {
         };
         self.blit(&mut rc, self.tex(art), [0.0, 0.0, 1.0, 1.0], [0.45, 0.42, 0.38, 1.0]);
         self.rect(&mut rc, [0.0, 0.0, 1.0, 1.0], [0.04, 0.03, 0.02, 0.55]);
+        if let Some(scene) = game.scene.as_ref() {
+            self.draw_scene_busts(&mut rc, scene, game.fx.time, false, w, h);
+        }
         // Same C2/C4 ink as the result screen; the art stays as it was.
         self.ink_plate(&mut rc, chrome::SCENE_PLATE, w, h);
         if let Some(scene) = game.scene.as_ref() {
@@ -91,6 +94,9 @@ impl Renderer {
                 self.prompt(&mut rc, "kenney/prompt/space.png", 0.12, 0.84, 0.05);
                 self.text(&mut rc, "CONTINUE", 0.19, 0.855, 0.014);
             }
+        }
+        if let Some(scene) = game.scene.as_ref() {
+            self.draw_scene_busts(&mut rc, scene, game.fx.time, true, w, h);
         }
         self.draw_fx(&mut rc, game);
     }

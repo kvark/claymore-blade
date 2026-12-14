@@ -179,7 +179,7 @@ impl Renderer {
         side: crate::combat::Side,
         tint: [f32; 4],
     ) {
-        let tone = if side == crate::combat::Side::Enemy { super::chrome::YOMA_PORTRAIT_TONE } else { [0.0; 4] };
+        let tone = if side == crate::combat::Side::Enemy && !self.portraits.hud_inked { super::chrome::YOMA_PORTRAIT_TONE } else { [0.0; 4] };
         self.blit_toned(rc, view, self.sampler, pos, [0.0, 0.0, 1.0, 1.0], tint, tone);
     }
 

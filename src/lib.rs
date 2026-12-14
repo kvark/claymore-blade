@@ -20,6 +20,7 @@ pub mod io;
 pub mod inkart;
 pub mod iso;
 pub mod prism;
+pub mod portrait_art;
 pub mod rng;
 pub mod skel;
 pub mod warrior;
