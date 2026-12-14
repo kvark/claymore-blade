@@ -21,7 +21,7 @@ pub(super) fn upload_rgba(context: &gpu::Context, name: &str, width: u32, height
 
 /// Colour art authored as on-screen sRGB bytes (the world map): sampled
 /// decoded, so the sRGB swapchain encodes it back to what was painted.
-pub(super) fn upload_rgba_srgb(context: &gpu::Context, name: &str, width: u32, height: u32, px: &[u8]) -> GpuTex {
+pub(super) fn upload_rgba_maybe_srgb(context: &gpu::Context, name: &str, width: u32, height: u32, px: &[u8]) -> GpuTex {
     upload_rgba_as(context, name, width, height, px, gpu::TextureFormat::Rgba8UnormSrgb)
 }
 

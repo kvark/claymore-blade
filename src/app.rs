@@ -255,6 +255,8 @@ impl App {
         if renderer.is_zero_screen() {
             return;
         }
+        // World-map art bakes in the background; upload whatever finished.
+        crate::gpu::poll_map_art(context);
         let frame = surface.acquire_frame();
         encoder.start();
         encoder.init_texture(frame.texture());

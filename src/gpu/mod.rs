@@ -207,9 +207,6 @@ pub struct Renderer {
     pixel: gpu::Sampler,
     white: GpuTex,
     font: GpuTex,
-    /// World-map marker follow state: drawn x, y and the time it was last drawn
-    /// (NaN until the first map frame). Presentation only.
-    map_glide: std::cell::Cell<[f32; 3]>,
     images: HashMap<String, GpuTex>,
     depth: gpu::Texture,
     depth_view: gpu::TextureView,
@@ -228,6 +225,7 @@ mod nest;
 mod chrome;
 mod title_intro;
 mod world_town;
+pub(crate) use world_town::poll_map_art;
 mod combat_ui;
 pub(crate) use combat_ui::unit_card;
 #[cfg(test)]

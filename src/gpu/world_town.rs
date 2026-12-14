@@ -1,6 +1,40 @@
 use super::*;
 use crate::mapart;
 
+thread_local! {
+    /// Party marker follow state: drawn x, y and the time it was last drawn
+    /// (NaN until the first map frame). Presentation only; kept here rather
+    /// than in the renderer so the renderer's constructor stays untouched.
+    static MAP_GLIDE: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([f32::NAN; 3]) };
+    /// Pending background bake of the world-map art (None once uploaded).
+    static MAP_BAKE: std::cell::RefCell<Option<mapart::Bake>> = const { std::cell::RefCell::new(None) };
+    /// Map art uploaded, kept apart from the renderer's images so the renderer needs no new field.
+    static MAP_READY: std::cell::RefCell<Vec<(&'static str, GpuTex)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Set once the bake has handed out every texture.
+    static MAP_DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Bake the world-map art off the startup path and upload what is ready.
+/// Called once per frame from the app loop, which is the only place that
+/// holds the GPU context; cheap when nothing is pending.
+pub(crate) fn poll_map_art(context: &gpu::Context) {
+    if MAP_DONE.get() {
+        return;
+    }
+    MAP_BAKE.with(|b| {
+        let mut b = b.borrow_mut();
+        let bake = b.get_or_insert_with(mapart::Bake::start);
+        for (key, w, h, px) in bake.poll() {
+            let tex = super::util::upload_rgba_maybe_srgb(context, key, w, h, &px);
+            MAP_READY.with(|r| r.borrow_mut().push((key, tex)));
+        }
+        if bake.done() {
+            *b = None;
+            MAP_DONE.set(true);
+        }
+    });
+}
+
 /// Glide rate (1/s) of the party marker toward the true position: tight for
 /// the small gaps of walking, softer for a jump so it eases across the map.
 const GLIDE_NEAR: f32 = 16.0;
@@ -50,15 +84,25 @@ fn pin_height(kind: &str) -> f32 {
 }
 
 impl Renderer {
+    /// A world-map texture, or None until the background bake uploaded it.
+    fn map_tex(&self, key: &str) -> Option<gpu::TextureView> {
+        MAP_READY.with(|r| r.borrow().iter().find(|(k, _)| *k == key).map(|(_, t)| t.view))
+    }
+
     pub(super) fn draw_world(&self, pass: &mut gpu::RenderCommandEncoder, game: &Game, w: f32, h: f32) {
         let mut rc = pass.with(&self.flat);
-        self.blit(&mut rc, self.tex(mapart::MAP_KEY), [0.0, 0.0, 1.0, 1.0], [1.0; 4]);
+        // Until the bake lands, the map is bare ink.
+        let Some(map) = self.map_tex(mapart::MAP_KEY) else {
+            self.rect(&mut rc, [0.0, 0.0, 1.0, 1.0], lin([0.06, 0.05, 0.06, 1.0]));
+            return;
+        };
+        self.blit(&mut rc, map, [0.0, 0.0, 1.0, 1.0], [1.0; 4]);
         // Fog of war: deep ink on unexplored; softer ash rim at the vision edge.
         {
             use crate::world::{is_explored, is_explored_rim, EXPLORED_H, EXPLORED_W};
             let deep = lin([0.07, 0.06, 0.075, 0.95]);
             let rim = deep;
-            let blot = self.tex(mapart::BLOT_KEY);
+            let blot = self.map_tex(mapart::BLOT_KEY);
             for row in 0..EXPLORED_H {
                 let mut col = 0usize;
                 while col < EXPLORED_W {
@@ -78,7 +122,11 @@ impl Renderer {
                     let x1 = col as f32 / EXPLORED_W as f32;
                     let y0 = row as f32 / EXPLORED_H as f32;
                     let y1 = (row + 1) as f32 / EXPLORED_H as f32;
-                    if rim_cell {
+                    if rim_cell && blot.is_none() {
+                        // Blot sprite not baked yet: plain cells for now.
+                        self.rect(&mut rc, [x0, y0, x1 - x0, y1 - y0], rim);
+                    } else if rim_cell {
+                        let blot = blot.unwrap();
                         // Ragged ink blots instead of stair-stepped squares.
                         for c in start..col {
                             let (cx, cy) = ((c as f32 + 0.5) / EXPLORED_W as f32, (row as f32 + 0.5) / EXPLORED_H as f32);
@@ -94,51 +142,53 @@ impl Renderer {
         let t = game.fx.time;
         let aspect = h / w.max(1.0);
         let pulse = (t * 2.4).sin() * 0.5 + 0.5;
-        for loc in crate::catalog::LOCATIONS {
-            // Hide pins under the shroud until their cell is explored.
-            if !crate::world::map_explored_at(&game.world, loc.x, loc.y) {
-                continue;
-            }
-            let ls = game.world.locations.get(loc.id);
-            let st = ls.map(|s| s.status);
-            let dead = st == Some(crate::world::WorldStatus::Dead);
-            let cell = if dead { mapart::RUINS_CELL } else { mapart::icon_cell(loc.id, loc.kind) };
-            let (ink, plate) = pin_colors(st, pulse);
-            let (ink, plate) = (lin(ink), lin(plate));
-            let ph = pin_height(loc.kind);
-            let pw = ph * aspect;
-            // The icon's ground line sits at 108/128 of its cell.
-            let rect = [loc.x - pw * 0.5, loc.y - ph * (108.0 / 128.0), pw, ph];
-            let icons = self.tex(mapart::ICON_KEY);
-            self.blit_uv(&mut rc, icons, self.sampler, rect, mapart::icon_uv(cell, true), plate);
-            self.blit_uv(&mut rc, icons, self.sampler, rect, mapart::icon_uv(cell, false), ink);
-            // Name plate under the pin; a beacon also shows its hours left.
-            let gh = 0.016;
-            let mut label = loc.name.to_uppercase();
-            if st == Some(crate::world::WorldStatus::Locked) {
-                label = "???".into();
-            }
-            let hours = match (st, ls) {
-                (Some(crate::world::WorldStatus::Beacon), Some(ls)) if ls.hours_left > 0.0 => Some(format!(" {:.0}H", ls.hours_left)),
-                (Some(crate::world::WorldStatus::Dead), _) => Some(" DARK".to_string()),
-                _ => None,
-            };
-            let gw = crate::font::glyph_w(gh);
-            let n = label.chars().count() + hours.as_ref().map_or(0, |s| s.chars().count());
-            let tw = gw * n as f32;
-            let (tx, ty) = (loc.x - tw * 0.5, loc.y + 0.012);
-            self.rect(&mut rc, [tx - 0.006, ty - 0.004, tw + 0.012, gh + 0.008], lin([0.07, 0.065, 0.07, 0.74]));
-            let name_tint = if st == Some(crate::world::WorldStatus::Locked) { lin([0.62, 0.58, 0.50, 0.7]) } else { lin([0.92, 0.88, 0.76, 1.0]) };
-            self.text_tint(&mut rc, &label, tx, ty, gh, name_tint);
-            if let Some(extra) = hours {
-                self.text_tint(&mut rc, &extra, tx + gw * label.chars().count() as f32, ty, gh, lin([0.92, 0.25, 0.22, 1.0]));
+        let icons = self.map_tex(mapart::ICON_KEY);
+        if let Some(icons) = icons {
+            for loc in crate::catalog::LOCATIONS {
+                // Hide pins under the shroud until their cell is explored.
+                if !crate::world::map_explored_at(&game.world, loc.x, loc.y) {
+                    continue;
+                }
+                let ls = game.world.locations.get(loc.id);
+                let st = ls.map(|s| s.status);
+                let dead = st == Some(crate::world::WorldStatus::Dead);
+                let cell = if dead { mapart::RUINS_CELL } else { mapart::icon_cell(loc.id, loc.kind) };
+                let (ink, plate) = pin_colors(st, pulse);
+                let (ink, plate) = (lin(ink), lin(plate));
+                let ph = pin_height(loc.kind);
+                let pw = ph * aspect;
+                // The icon's ground line sits at 108/128 of its cell.
+                let rect = [loc.x - pw * 0.5, loc.y - ph * (108.0 / 128.0), pw, ph];
+                self.blit_uv(&mut rc, icons, self.sampler, rect, mapart::icon_uv(cell, true), plate);
+                self.blit_uv(&mut rc, icons, self.sampler, rect, mapart::icon_uv(cell, false), ink);
+                // Name plate under the pin; a beacon also shows its hours left.
+                let gh = 0.016;
+                let mut label = loc.name.to_uppercase();
+                if st == Some(crate::world::WorldStatus::Locked) {
+                    label = "???".into();
+                }
+                let hours = match (st, ls) {
+                    (Some(crate::world::WorldStatus::Beacon), Some(ls)) if ls.hours_left > 0.0 => Some(format!(" {:.0}H", ls.hours_left)),
+                    (Some(crate::world::WorldStatus::Dead), _) => Some(" DARK".to_string()),
+                    _ => None,
+                };
+                let gw = crate::font::glyph_w(gh);
+                let n = label.chars().count() + hours.as_ref().map_or(0, |s| s.chars().count());
+                let tw = gw * n as f32;
+                let (tx, ty) = (loc.x - tw * 0.5, loc.y + 0.012);
+                self.rect(&mut rc, [tx - 0.006, ty - 0.004, tw + 0.012, gh + 0.008], lin([0.07, 0.065, 0.07, 0.74]));
+                let name_tint = if st == Some(crate::world::WorldStatus::Locked) { lin([0.62, 0.58, 0.50, 0.7]) } else { lin([0.92, 0.88, 0.76, 1.0]) };
+                self.text_tint(&mut rc, &label, tx, ty, gh, name_tint);
+                if let Some(extra) = hours {
+                    self.text_tint(&mut rc, &extra, tx + gw * label.chars().count() as f32, ty, gh, lin([0.92, 0.25, 0.22, 1.0]));
+                }
             }
         }
         // Clare party marker: the inked Claymore, eased toward the true spot.
         let facing = if game.facing >= 0.0 { 1.0 } else { -1.0 };
         let (_, lean_x, lean_y, squash, stretch) = party_bob_lean(game, facing);
         let target = [game.world.party_x + lean_x, game.world.party_y + lean_y];
-        let prev = self.map_glide.get();
+        let prev = MAP_GLIDE.get();
         // Snap on a first draw or after time away (town, hunt): glide is for
         // movement seen on the map, not for returning to it.
         let cur = if prev[2].is_nan() || t < prev[2] || t - prev[2] > 0.25 {
@@ -146,7 +196,7 @@ impl Renderer {
         } else {
             glide_toward([prev[0], prev[1]], target, t - prev[2])
         };
-        self.map_glide.set([cur[0], cur[1], t]);
+        MAP_GLIDE.set([cur[0], cur[1], t]);
         let lift = if game.walking {
             (game.step_acc / crate::game::WORLD_STEP_PERIOD * std::f32::consts::TAU).sin().abs() * 0.010
         } else {
@@ -161,14 +211,16 @@ impl Renderer {
         let mw = 0.135 * (mapart::MARKER_W / mapart::MARKER_H) * aspect * squash;
         // The ring sits at 217/240 of the frame; that is where she stands.
         let rect = [cur[0] - mw * 0.5, cur[1] - mh * (217.0 / 240.0) - lift, mw, mh];
+        if let Some(marker) = self.map_tex(mapart::MARKER_KEY) {
         self.blit_uv(
             &mut rc,
-            self.tex(mapart::MARKER_KEY),
+            marker,
             self.sampler,
             rect,
             mapart::marker_uv(frame, facing < 0.0),
             [1.0; 4],
         );
+        }
     }
 
     /// Island HUD chips / prompts — drawn after the party mesh so they stay readable.

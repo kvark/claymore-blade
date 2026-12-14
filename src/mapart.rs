@@ -278,214 +278,329 @@ const TRAILS: [(&str, &str); 10] = [
 /// The whole overworld as straight RGBA8 (opaque). towns = (id, x, y) in map
 /// space; used for trails and to keep trees and crags off the pins.
 pub fn bake_map(towns: &[(&str, f32, f32)]) -> Vec<u8> {
-    let (w, h) = (MAP_W as usize, MAP_H as usize);
-    let (fw, fh) = (MAP_W as f32, MAP_H as f32);
-    // Smooth layers are evaluated every STEP px and sampled bilinearly.
-    let (gw, gh) = (w / STEP + 2, h / STEP + 2);
-    let mut low = vec![[0.0f32; 4]; gw * gh];
-    for j in 0..gh {
-        for i in 0..gw {
-            let (nx, ny) = ((i * STEP) as f32 / fw, (j * STEP) as f32 / fh);
-            let snow = smooth(0.34, 0.22, ny + (fbm(nx * 8.0, ny * 5.0, 3, 41) - 0.5) * 0.10);
-            low[j * gw + i] = [land_low(nx, ny), fbm(nx * 5.0, ny * 3.0, 4, 3), snow, smooth(0.42, 0.95, forest_w(nx, ny))];
+    let mut b = MapBuild::new(towns);
+    loop {
+        if let Some(px) = b.step(usize::MAX) {
+            return px;
         }
     }
-    let bil = |x: f32, y: f32, k: usize| -> f32 {
+}
+
+/// Rows of the 1280x720 map one wasm poll paints at most.
+pub const ROWS_PER_STEP: usize = 24;
+
+/// The map bake as a state machine, so wasm can spread it over many polls.
+/// Each step does a bounded slice of rows (or one whole vector layer) and the
+/// result is identical to baking in one go.
+pub struct MapBuild {
+    towns: Vec<(String, f32, f32)>,
+    /// 0 low grid, 1 land field, 2 pixels, 3 ink vectors, 4 ink composite,
+    /// 5 vignette, 6 frame vectors, 7 output rows, 8 finished.
+    stage: u8,
+    row: usize,
+    low: Vec<[f32; 4]>,
+    field: Vec<f32>,
+    img: Vec<[f32; 3]>,
+    cv: Option<Canvas>,
+    ink: Vec<u8>,
+    fr: Option<Canvas>,
+    fi: Vec<u8>,
+    out: Vec<u8>,
+}
+
+impl MapBuild {
+    pub fn new(towns: &[(&str, f32, f32)]) -> Self {
+        let (w, h) = (MAP_W as usize, MAP_H as usize);
+        let (gw, gh) = (w / STEP + 2, h / STEP + 2);
+        Self {
+            towns: towns.iter().map(|t| (t.0.to_string(), t.1, t.2)).collect(),
+            stage: 0,
+            row: 0,
+            low: vec![[0.0f32; 4]; gw * gh],
+            field: vec![0.0f32; w * h],
+            img: vec![[0.0f32; 3]; w * h],
+            cv: Some(Canvas::new(MAP_W, MAP_H, MAP_W as f32)),
+            ink: Vec::new(),
+            fr: Some(Canvas::new(MAP_W, MAP_H, MAP_W as f32)),
+            fi: Vec::new(),
+            out: Vec::new(),
+        }
+    }
+
+    fn bil(&self, x: f32, y: f32, k: usize) -> f32 {
+        let (w, h) = (MAP_W as usize, MAP_H as usize);
+        let (gw, gh) = (w / STEP + 2, h / STEP + 2);
         let (fx, fy) = ((x / STEP as f32).min((gw - 2) as f32), (y / STEP as f32).min((gh - 2) as f32));
         let (i, j) = (fx as usize, fy as usize);
         let (tx, ty) = (fx - i as f32, fy - j as f32);
-        let g = |a: usize, b: usize| low[(j + b) * gw + i + a][k];
+        let g = |a: usize, b: usize| self.low[(j + b) * gw + i + a][k];
         lerp(lerp(g(0, 0), g(1, 0), tx), lerp(g(0, 1), g(1, 1), tx), ty)
-    };
-    let mut field = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
-            field[y * w + x] = bil(cx, cy, 0) + land_fine(cx / fw, cy / fh);
+    }
+
+    fn advance(&mut self, end: usize, total: usize) {
+        if end >= total {
+            self.stage += 1;
+            self.row = 0;
+        } else {
+            self.row = end;
         }
     }
-    let at = |x: i32, y: i32| field[(y.clamp(0, h as i32 - 1) as usize) * w + x.clamp(0, w as i32 - 1) as usize];
-    let mut img = vec![[0.0f32; 3]; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let (nx, ny) = ((x as f32 + 0.5) / fw, (y as f32 + 0.5) / fh);
-            let (xi, yi) = (x as i32, y as i32);
-            let f = field[y * w + x];
-            let gx = (at(xi + 1, yi) - at(xi - 1, yi)) * 0.5;
-            let gy = (at(xi, yi + 1) - at(xi, yi - 1)) * 0.5;
-            // Signed distance to the shore in px (+ land), wobbled like a pen.
-            let wob = (vnoise(nx * 90.0, ny * 52.0, 23) - 0.5) * 2.6;
-            let d = (f - SHORE) / (gx * gx + gy * gy).sqrt().max(0.004) + wob;
-            let stain = bil(x as f32 + 0.5, y as f32 + 0.5, 1);
-            let grain = (h2(xi, yi, 91) - 0.5) * 0.05;
-            let fibre = (vnoise(nx * 420.0, ny * 60.0, 8) - 0.5) * 0.04;
-            let mut c;
-            if d > 0.0 {
-                // Land: parchment wash, snow in the north, dark wood, grey crags.
-                let snow = bil(x as f32 + 0.5, y as f32 + 0.5, 2);
-                let wood = bil(x as f32 + 0.5, y as f32 + 0.5, 3);
-                let k = 0.80 + 0.30 * stain;
-                c = [PAPER[0] * k, PAPER[1] * k, PAPER[2] * k];
-                c = mix(c, [0.46, 0.47, 0.38], wood * 0.55);
-                c = mix(c, [0.82, 0.82, 0.78], snow * 0.9);
-                // Ink wash pooled just inside the shore.
-                c = mul(c, 1.0 - 0.28 * (1.0 - smooth(0.0, 9.0, d)));
-                // Speckled ink stipple, thicker toward the shore and in the wood.
-                let dens = 0.018 + 0.05 * (1.0 - smooth(0.0, 40.0, d)) + 0.03 * wood + 0.02 * (1.0 - stain);
-                if h2(xi, yi, 63) < dens {
-                    c = mul(c, 0.55);
+
+    /// Do at most `rows` rows of work (a vector stage counts as one step).
+    /// Returns the finished RGBA8 once, then None.
+    pub fn step(&mut self, rows: usize) -> Option<Vec<u8>> {
+        let (w, h) = (MAP_W as usize, MAP_H as usize);
+        let (fw, fh) = (MAP_W as f32, MAP_H as f32);
+        let rows = rows.max(1);
+        match self.stage {
+            0 => {
+                let (gw, gh) = (w / STEP + 2, h / STEP + 2);
+                let end = (self.row + rows).min(gh);
+                for j in self.row..end {
+                    for i in 0..gw {
+                        let (nx, ny) = ((i * STEP) as f32 / fw, (j * STEP) as f32 / fh);
+                        let snow = smooth(0.34, 0.22, ny + (fbm(nx * 8.0, ny * 5.0, 3, 41) - 0.5) * 0.10);
+                        self.low[j * gw + i] = [land_low(nx, ny), fbm(nx * 5.0, ny * 3.0, 4, 3), snow, smooth(0.42, 0.95, forest_w(nx, ny))];
+                    }
                 }
-            } else {
-                // Sea: cold grey wash, deeper away from land, hatched ripples.
-                let depth = smooth(0.0, 170.0, -d);
-                let k = 0.80 + 0.20 * stain;
-                c = mix([0.50, 0.51, 0.49], [0.30, 0.31, 0.32], depth);
-                c = mul(c, k);
-                let r = -d;
-                let mut line = 0.0f32;
-                for (i, ring) in [7.0f32, 15.0, 26.0, 40.0, 58.0, 82.0].iter().enumerate().filter(|(_, r)| **r > -d - 14.0 && **r < -d + 14.0) {
-                    let ring = &*ring;
-                    let jitter = (vnoise(nx * 30.0 + i as f32 * 7.0, ny * 18.0, 77 + i as u32) - 0.5) * 7.0;
-                    let dist = (r - ring - jitter).abs();
-                    let dash = smooth(0.40 + 0.04 * i as f32, 0.55 + 0.04 * i as f32, vnoise(nx * 70.0 + i as f32 * 3.1, ny * 40.0 + i as f32, 55 + i as u32));
-                    line = line.max((1.0 - smooth(0.2, 1.1, dist)) * dash * (1.0 - 0.10 * i as f32));
+                self.advance(end, gh);
+            }
+            1 => {
+                let end = (self.row + rows).min(h);
+                for y in self.row..end {
+                    for x in 0..w {
+                        let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                        self.field[y * w + x] = self.bil(cx, cy, 0) + land_fine(cx / fw, cy / fh);
+                    }
                 }
-                c = mix(c, [0.10, 0.10, 0.11], line * 0.75);
+                self.advance(end, h);
             }
-            // The hand-inked coastline.
-            let shore = 1.0 - smooth(0.7, 2.0, d.abs());
-            c = mix(c, [0.04, 0.035, 0.04], shore * 0.95);
-            let tone = 1.0 + grain + fibre;
-            img[y * w + x] = [c[0] * tone, c[1] * tone, c[2] * tone];
+            2 => {
+                let end = (self.row + rows).min(h);
+                for y in self.row..end {
+                    for x in 0..w {
+                        self.img[y * w + x] = self.pixel(x, y);
+                    }
+                }
+                self.advance(end, h);
+            }
+            3 => {
+                let mut cv = self.cv.take().unwrap();
+                self.ink_layer(&mut cv);
+                self.ink = cv.rgba8();
+                self.stage = 4;
+            }
+            4 => {
+                let end = (self.row + rows).min(h);
+                for i in self.row * w..end * w {
+                    let a = self.ink[i * 4 + 3] as f32 / 255.0;
+                    if a > 0.0 {
+                        let p = &mut self.img[i];
+                        for k in 0..3 {
+                            p[k] = p[k] * (1.0 - a) + self.ink[i * 4 + k] as f32 / 255.0 * a;
+                        }
+                    }
+                }
+                if end == h {
+                    self.ink = Vec::new();
+                }
+                self.advance(end, h);
+            }
+            5 => {
+                let end = (self.row + rows).min(h);
+                for y in self.row..end {
+                    for x in 0..w {
+                        let (nx, ny) = ((x as f32 + 0.5) / fw, (y as f32 + 0.5) / fh);
+                        let r = (((nx - 0.5) * 1.05).powi(2) + ((ny - 0.5) * 1.0).powi(2)).sqrt();
+                        let v = 1.0 - 0.80 * smooth(0.30, 0.78, r);
+                        let p = &mut self.img[y * w + x];
+                        for c in p.iter_mut() {
+                            *c *= v;
+                        }
+                    }
+                }
+                self.advance(end, h);
+            }
+            6 => {
+                let mut fr = self.fr.take().unwrap();
+                let bone = [0.62, 0.57, 0.46, 0.9];
+                let rect = |i: f32| -> Vec<P> { vec![[i, i], [fw - i, i], [fw - i, fh - i], [i, fh - i]] };
+                fr.ring(&rect(10.0), 2.6, bone);
+                fr.ring(&rect(17.0), 1.0, bone);
+                for (cx, cy) in [(10.0, 10.0), (fw - 10.0, 10.0), (fw - 10.0, fh - 10.0), (10.0, fh - 10.0)] {
+                    fr.fill(&ellipse([cx, cy], 5.0, 5.0, 0.0), bone);
+                }
+                compass(&mut fr, [fw * 0.915, fh * 0.80], 38.0);
+                self.fi = fr.rgba8();
+                self.out = Vec::with_capacity(w * h * 4);
+                self.stage = 7;
+            }
+            7 => {
+                let end = (self.row + rows).min(h);
+                for i in self.row * w..end * w {
+                    let a = self.fi[i * 4 + 3] as f32 / 255.0;
+                    let p = self.img[i];
+                    for k in 0..3 {
+                        let v = p[k] * (1.0 - a) + self.fi[i * 4 + k] as f32 / 255.0 * a;
+                        self.out.push((v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                    }
+                    self.out.push(255);
+                }
+                self.advance(end, h);
+                if self.stage == 8 {
+                    return Some(std::mem::take(&mut self.out));
+                }
+            }
+            _ => {}
         }
+        None
     }
 
-    // Ink layer: trails, crags, firs.
-    let mut cv = Canvas::new(MAP_W, MAP_H, fw);
-    let pos = |id: &str| towns.iter().find(|t| t.0 == id).map(|t| [t.1 * fw, t.2 * fh]);
-    let mut dots: Vec<P> = Vec::new();
-    for (i, (a, b)) in TRAILS.iter().enumerate() {
-        let (Some(pa), Some(pb)) = (pos(a), pos(b)) else { continue };
-        let pts = trail(pa, pb, 101 + i as u32 * 13);
-        let mut run = 0.0f32;
-        for k in 1..pts.len() {
-            let (p, q) = (pts[k - 1], pts[k]);
-            let seg = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
-            run += seg;
-            dots.push(q);
-            if (run % 10.0) < 5.0 {
-                cv.stroke(&[p, q], 1.5, 1.7, 1.5, [INK[0], INK[1], INK[2], 0.62]);
+    /// One pixel of the parchment, sea, coast and stipple layer.
+    fn pixel(&self, x: usize, y: usize) -> [f32; 3] {
+        let w = MAP_W as usize;
+        let (fw, fh) = (MAP_W as f32, MAP_H as f32);
+        let field = &self.field;
+        let h = MAP_H as usize;
+        let at = |x: i32, y: i32| field[(y.clamp(0, h as i32 - 1) as usize) * w + x.clamp(0, w as i32 - 1) as usize];
+        let bil = |x: f32, y: f32, k: usize| self.bil(x, y, k);
+        let (nx, ny) = ((x as f32 + 0.5) / fw, (y as f32 + 0.5) / fh);
+        let (xi, yi) = (x as i32, y as i32);
+        let f = field[y * w + x];
+        let gx = (at(xi + 1, yi) - at(xi - 1, yi)) * 0.5;
+        let gy = (at(xi, yi + 1) - at(xi, yi - 1)) * 0.5;
+        // Signed distance to the shore in px (+ land), wobbled like a pen.
+        let wob = (vnoise(nx * 90.0, ny * 52.0, 23) - 0.5) * 2.6;
+        let d = (f - SHORE) / (gx * gx + gy * gy).sqrt().max(0.004) + wob;
+        let stain = bil(x as f32 + 0.5, y as f32 + 0.5, 1);
+        let grain = (h2(xi, yi, 91) - 0.5) * 0.05;
+        let fibre = (vnoise(nx * 420.0, ny * 60.0, 8) - 0.5) * 0.04;
+        let mut c;
+        if d > 0.0 {
+            // Land: parchment wash, snow in the north, dark wood, grey crags.
+            let snow = bil(x as f32 + 0.5, y as f32 + 0.5, 2);
+            let wood = bil(x as f32 + 0.5, y as f32 + 0.5, 3);
+            let k = 0.80 + 0.30 * stain;
+            c = [PAPER[0] * k, PAPER[1] * k, PAPER[2] * k];
+            c = mix(c, [0.46, 0.47, 0.38], wood * 0.55);
+            c = mix(c, [0.82, 0.82, 0.78], snow * 0.9);
+            // Ink wash pooled just inside the shore.
+            c = mul(c, 1.0 - 0.28 * (1.0 - smooth(0.0, 9.0, d)));
+            // Speckled ink stipple, thicker toward the shore and in the wood.
+            let dens = 0.018 + 0.05 * (1.0 - smooth(0.0, 40.0, d)) + 0.03 * wood + 0.02 * (1.0 - stain);
+            if h2(xi, yi, 63) < dens {
+                c = mul(c, 0.55);
             }
+        } else {
+            // Sea: cold grey wash, deeper away from land, hatched ripples.
+            let depth = smooth(0.0, 170.0, -d);
+            let k = 0.80 + 0.20 * stain;
+            c = mix([0.50, 0.51, 0.49], [0.30, 0.31, 0.32], depth);
+            c = mul(c, k);
+            let r = -d;
+            let mut line = 0.0f32;
+            for (i, ring) in [7.0f32, 15.0, 26.0, 40.0, 58.0, 82.0].iter().enumerate().filter(|(_, r)| **r > -d - 14.0 && **r < -d + 14.0) {
+                let ring = &*ring;
+                let jitter = (vnoise(nx * 30.0 + i as f32 * 7.0, ny * 18.0, 77 + i as u32) - 0.5) * 7.0;
+                let dist = (r - ring - jitter).abs();
+                let dash = smooth(0.40 + 0.04 * i as f32, 0.55 + 0.04 * i as f32, vnoise(nx * 70.0 + i as f32 * 3.1, ny * 40.0 + i as f32, 55 + i as u32));
+                line = line.max((1.0 - smooth(0.2, 1.1, dist)) * dash * (1.0 - 0.10 * i as f32));
+            }
+            c = mix(c, [0.10, 0.10, 0.11], line * 0.75);
         }
-    }
-    let paper_land = [PAPER[0] * 0.92, PAPER[1] * 0.92, PAPER[2] * 0.92, 1.0];
-    let paper_snow = [0.80, 0.80, 0.76, 1.0];
-    let mut feet: Vec<[f32; 3]> = Vec::new(); // x, y, radius of crag footprints
-    let mut peaks: Vec<[f32; 4]> = PEAKS.to_vec();
-    peaks.sort_by(|a, b| a[1].total_cmp(&b[1]));
-    for (i, p) in peaks.iter().enumerate() {
-        let (x, yb) = (p[0] * fw, p[1] * fh);
-        if land_field(p[0], p[1]) < SHORE + 0.05 {
-            continue;
-        }
-        let paper = if p[3] > 0.6 { paper_snow } else { paper_land };
-        let hw = p[2] * 0.70;
-        for (side, k) in [(-1.0f32, 0.62f32), (1.0, 0.54)] {
-            let cx = x + side * hw * (1.0 + 0.2 * h2(i as i32, 9, 7));
-            if land_field(cx / fw, (yb + 6.0) / fh) > SHORE + 0.05 {
-                mountain(&mut cv, cx, yb + 4.0, p[2] * k, p[3], 400 + i as u32 * 3 + (side > 0.0) as u32, paper);
-            }
-        }
-        mountain(&mut cv, x, yb, p[2], p[3], 200 + i as u32 * 5, paper);
-        feet.push([x, yb - p[2] * 0.35, p[2] * 0.85]);
-    }
-    let mut row = 0;
-    let (gx, gy) = (13.0f32, 11.0f32);
-    let mut yy = 0.25 * fh;
-    while yy < 0.95 * fh {
-        let mut xx = 0.05 * fw + (row % 2) as f32 * gx * 0.5;
-        while xx < 0.95 * fw {
-            let (ci, cj) = ((xx / gx) as i32, (yy / gy) as i32);
-            let (px, py) = (xx + (h2(ci, cj, 301) - 0.5) * gx * 0.9, yy + (h2(ci, cj, 302) - 0.5) * gy * 0.9);
-            let (nx, ny) = (px / fw, py / fh);
-            xx += gx;
-            let dens = forest_w(nx, ny) * (0.55 + 0.9 * h2(ci, cj, 303));
-            let lone = h2(ci, cj, 306) > 0.955 && forest_w(nx, ny) < 0.3;
-            if (dens < 0.62 && !lone) || land_field(nx, ny) < SHORE + 0.10 {
-                continue;
-            }
-            if towns.iter().any(|t| ((t.1 * fw - px).powi(2) + (t.2 * fh - py).powi(2)).sqrt() < 34.0) {
-                continue;
-            }
-            if feet.iter().any(|f| ((f[0] - px).powi(2) + ((f[1] - py) * 1.3).powi(2)).sqrt() < f[2]) {
-                continue;
-            }
-            if dots.iter().any(|d| (d[0] - px).abs() < 7.0 && (d[1] - py).abs() < 6.0) {
-                continue;
-            }
-            let hh = 9.0 + 7.0 * h2(ci, cj, 304);
-            let shade = 0.06 + 0.07 * h2(ci, cj, 305);
-            fir(&mut cv, px, py, hh, [shade, shade * 1.1, shade * 0.9, 0.93]);
-        }
-        yy += gy;
-        row += 1;
-    }
-    for k in 0..90 {
-        let (nx, ny) = (0.08 + 0.84 * h2(k, 1, 501), 0.30 + 0.62 * h2(k, 2, 502));
-        let (px, py) = (nx * fw, ny * fh);
-        if land_field(nx, ny) < SHORE + 0.12 || forest_w(nx, ny) > 0.35 || towns.iter().any(|t| ((t.1 * fw - px).powi(2) + (t.2 * fh - py).powi(2)).sqrt() < 40.0) {
-            continue;
-        }
-        let w = 12.0 + 12.0 * h2(k, 3, 503);
-        let c = [INK[0], INK[1], INK[2], 0.70];
-        cv.stroke(&[[px - w, py], [px - w * 0.4, py - w * 0.45], [px + w * 0.2, py - w * 0.42], [px + w, py]], 1.0, 1.5, 0.6, c);
-        cv.stroke(&[[px + w * 0.15, py - w * 0.3], [px + w * 0.5, py - w * 0.12], [px + w * 0.7, py - w * 0.02]], 0.6, 1.0, 0.4, c);
-    }
-    let ink = cv.rgba8();
-    for (i, p) in img.iter_mut().enumerate() {
-        let a = ink[i * 4 + 3] as f32 / 255.0;
-        if a > 0.0 {
-            for k in 0..3 {
-                p[k] = p[k] * (1.0 - a) + ink[i * 4 + k] as f32 / 255.0 * a;
-            }
-        }
+        // The hand-inked coastline.
+        let shore = 1.0 - smooth(0.7, 2.0, d.abs());
+        c = mix(c, [0.04, 0.035, 0.04], shore * 0.95);
+        let tone = 1.0 + grain + fibre;
+        [c[0] * tone, c[1] * tone, c[2] * tone]
     }
 
-    // Vignette: the page burns dark toward the corners.
-    for y in 0..h {
-        for x in 0..w {
-            let (nx, ny) = ((x as f32 + 0.5) / fw, (y as f32 + 0.5) / fh);
-            let r = (((nx - 0.5) * 1.05).powi(2) + ((ny - 0.5) * 1.0).powi(2)).sqrt();
-            let v = 1.0 - 0.80 * smooth(0.30, 0.78, r);
-            let p = &mut img[y * w + x];
-            for c in p.iter_mut() {
-                *c *= v;
-            }
+    /// Ink layer: trails, crags, firs (vector drawing, one step).
+    fn ink_layer(&self, mut cv: &mut Canvas) {
+        let (fw, fh) = (MAP_W as f32, MAP_H as f32);
+        let towns = &self.towns;
+let pos = |id: &str| towns.iter().find(|t| t.0 == id).map(|t| [t.1 * fw, t.2 * fh]);
+let mut dots: Vec<P> = Vec::new();
+for (i, (a, b)) in TRAILS.iter().enumerate() {
+    let (Some(pa), Some(pb)) = (pos(a), pos(b)) else { continue };
+    let pts = trail(pa, pb, 101 + i as u32 * 13);
+    let mut run = 0.0f32;
+    for k in 1..pts.len() {
+        let (p, q) = (pts[k - 1], pts[k]);
+        let seg = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+        run += seg;
+        dots.push(q);
+        if (run % 10.0) < 5.0 {
+            cv.stroke(&[p, q], 1.5, 1.7, 1.5, [INK[0], INK[1], INK[2], 0.62]);
         }
     }
-
-    // Frame and compass go over the vignette.
-    let mut fr = Canvas::new(MAP_W, MAP_H, fw);
-    let bone = [0.62, 0.57, 0.46, 0.9];
-    let rect = |i: f32| -> Vec<P> { vec![[i, i], [fw - i, i], [fw - i, fh - i], [i, fh - i]] };
-    fr.ring(&rect(10.0), 2.6, bone);
-    fr.ring(&rect(17.0), 1.0, bone);
-    for (cx, cy) in [(10.0, 10.0), (fw - 10.0, 10.0), (fw - 10.0, fh - 10.0), (10.0, fh - 10.0)] {
-        fr.fill(&ellipse([cx, cy], 5.0, 5.0, 0.0), bone);
-    }
-    compass(&mut fr, [fw * 0.915, fh * 0.80], 38.0);
-    let fi = fr.rgba8();
-    let mut out = Vec::with_capacity(w * h * 4);
-    for (i, p) in img.iter().enumerate() {
-        let a = fi[i * 4 + 3] as f32 / 255.0;
-        for k in 0..3 {
-            let v = p[k] * (1.0 - a) + fi[i * 4 + k] as f32 / 255.0 * a;
-            out.push((v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-        }
-        out.push(255);
-    }
-    out
 }
+let paper_land = [PAPER[0] * 0.92, PAPER[1] * 0.92, PAPER[2] * 0.92, 1.0];
+let paper_snow = [0.80, 0.80, 0.76, 1.0];
+let mut feet: Vec<[f32; 3]> = Vec::new(); // x, y, radius of crag footprints
+let mut peaks: Vec<[f32; 4]> = PEAKS.to_vec();
+peaks.sort_by(|a, b| a[1].total_cmp(&b[1]));
+for (i, p) in peaks.iter().enumerate() {
+    let (x, yb) = (p[0] * fw, p[1] * fh);
+    if land_field(p[0], p[1]) < SHORE + 0.05 {
+        continue;
+    }
+    let paper = if p[3] > 0.6 { paper_snow } else { paper_land };
+    let hw = p[2] * 0.70;
+    for (side, k) in [(-1.0f32, 0.62f32), (1.0, 0.54)] {
+        let cx = x + side * hw * (1.0 + 0.2 * h2(i as i32, 9, 7));
+        if land_field(cx / fw, (yb + 6.0) / fh) > SHORE + 0.05 {
+            mountain(&mut cv, cx, yb + 4.0, p[2] * k, p[3], 400 + i as u32 * 3 + (side > 0.0) as u32, paper);
+        }
+    }
+    mountain(&mut cv, x, yb, p[2], p[3], 200 + i as u32 * 5, paper);
+    feet.push([x, yb - p[2] * 0.35, p[2] * 0.85]);
+}
+let mut row = 0;
+let (gx, gy) = (13.0f32, 11.0f32);
+let mut yy = 0.25 * fh;
+while yy < 0.95 * fh {
+    let mut xx = 0.05 * fw + (row % 2) as f32 * gx * 0.5;
+    while xx < 0.95 * fw {
+        let (ci, cj) = ((xx / gx) as i32, (yy / gy) as i32);
+        let (px, py) = (xx + (h2(ci, cj, 301) - 0.5) * gx * 0.9, yy + (h2(ci, cj, 302) - 0.5) * gy * 0.9);
+        let (nx, ny) = (px / fw, py / fh);
+        xx += gx;
+        let dens = forest_w(nx, ny) * (0.55 + 0.9 * h2(ci, cj, 303));
+        let lone = h2(ci, cj, 306) > 0.955 && forest_w(nx, ny) < 0.3;
+        if (dens < 0.62 && !lone) || land_field(nx, ny) < SHORE + 0.10 {
+            continue;
+        }
+        if towns.iter().any(|t| ((t.1 * fw - px).powi(2) + (t.2 * fh - py).powi(2)).sqrt() < 34.0) {
+            continue;
+        }
+        if feet.iter().any(|f| ((f[0] - px).powi(2) + ((f[1] - py) * 1.3).powi(2)).sqrt() < f[2]) {
+            continue;
+        }
+        if dots.iter().any(|d| (d[0] - px).abs() < 7.0 && (d[1] - py).abs() < 6.0) {
+            continue;
+        }
+        let hh = 9.0 + 7.0 * h2(ci, cj, 304);
+        let shade = 0.06 + 0.07 * h2(ci, cj, 305);
+        fir(&mut cv, px, py, hh, [shade, shade * 1.1, shade * 0.9, 0.93]);
+    }
+    yy += gy;
+    row += 1;
+}
+for k in 0..90 {
+    let (nx, ny) = (0.08 + 0.84 * h2(k, 1, 501), 0.30 + 0.62 * h2(k, 2, 502));
+    let (px, py) = (nx * fw, ny * fh);
+    if land_field(nx, ny) < SHORE + 0.12 || forest_w(nx, ny) > 0.35 || towns.iter().any(|t| ((t.1 * fw - px).powi(2) + (t.2 * fh - py).powi(2)).sqrt() < 40.0) {
+        continue;
+    }
+    let w = 12.0 + 12.0 * h2(k, 3, 503);
+    let c = [INK[0], INK[1], INK[2], 0.70];
+    cv.stroke(&[[px - w, py], [px - w * 0.4, py - w * 0.45], [px + w * 0.2, py - w * 0.42], [px + w, py]], 1.0, 1.5, 0.6, c);
+    cv.stroke(&[[px + w * 0.15, py - w * 0.3], [px + w * 0.5, py - w * 0.12], [px + w * 0.7, py - w * 0.02]], 0.6, 1.0, 0.4, c);
+}
+    }
+}
+
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
@@ -887,16 +1002,112 @@ pub fn bake_blot() -> Vec<u8> {
     out
 }
 
-/// Every world-map texture: (key, width, height, RGBA8).
-pub fn bake_all(towns: &[(&str, f32, f32)]) -> Vec<(&'static str, u32, u32, Vec<u8>)> {
-    let marker = bake_marker();
-    let mpx = marker.rgba8();
-    vec![
-        (MAP_KEY, MAP_W, MAP_H, bake_map(towns)),
-        (ICON_KEY, ICON_PX * ICON_COLS, ICON_PX * ICON_ROWS, bake_icons()),
-        (MARKER_KEY, marker.w, marker.h, mpx),
-        (BLOT_KEY, BLOT_PX, BLOT_PX, bake_blot()),
-    ]
+/// One baked texture: (key, width, height, RGBA8).
+pub type Baked = (&'static str, u32, u32, Vec<u8>);
+
+/// Number of map textures (map, icons, marker, blot).
+pub const JOBS: usize = 4;
+
+fn towns() -> Vec<(&'static str, f32, f32)> {
+    crate::catalog::LOCATIONS.iter().map(|l| (l.id, l.x, l.y)).collect()
+}
+
+fn bake_job(i: usize) -> Baked {
+    match i {
+        0 => (MAP_KEY, MAP_W, MAP_H, bake_map(&towns())),
+        1 => (ICON_KEY, ICON_PX * ICON_COLS, ICON_PX * ICON_ROWS, bake_icons()),
+        2 => {
+            let marker = bake_marker();
+            let px = marker.rgba8();
+            (MARKER_KEY, marker.w, marker.h, px)
+        }
+        _ => (BLOT_KEY, BLOT_PX, BLOT_PX, bake_blot()),
+    }
+}
+
+/// Off-the-startup-path bake of the world-map art, the same shape as the
+/// cut-in art bake: native runs it on a background thread that sends each
+/// texture as it finishes; wasm has no threads, so it bakes one texture per
+/// poll after a short warm-up, spreading the cost over later frames. Draws
+/// skip map art that has not landed yet.
+pub struct Bake {
+    #[cfg(not(target_arch = "wasm32"))]
+    rx: std::sync::mpsc::Receiver<Baked>,
+    #[cfg(target_arch = "wasm32")]
+    next: usize,
+    #[cfg(target_arch = "wasm32")]
+    warmup: u32,
+    /// The map itself is painted ROWS_PER_STEP rows at a time on wasm.
+    #[cfg(target_arch = "wasm32")]
+    map: Option<MapBuild>,
+    done: bool,
+}
+
+/// Frames the wasm build waits before it starts baking.
+#[cfg(target_arch = "wasm32")]
+const WASM_WARMUP: u32 = 120;
+
+impl Bake {
+    /// Start baking; returns immediately.
+    pub fn start() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            // No thread (spawn failure) just means no art: draws skip missing keys.
+            let _ = std::thread::Builder::new().name("mapart-bake".into()).spawn(move || {
+                for i in 0..JOBS {
+                    if tx.send(bake_job(i)).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self { rx, done: false }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self { next: 0, warmup: WASM_WARMUP, map: None, done: false }
+        }
+    }
+
+    /// Textures that finished since the last poll.
+    pub fn poll(&mut self) -> Vec<Baked> {
+        let mut out = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        loop {
+            match self.rx.try_recv() {
+                Ok(b) => out.push(b),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.done = true;
+                    break;
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.warmup > 0 {
+                self.warmup -= 1;
+            } else if self.next == 0 {
+                // One slice of rows per poll, so no poll hitches on the 1280x720 map.
+                let map = self.map.get_or_insert_with(|| MapBuild::new(&towns()));
+                if let Some(px) = map.step(ROWS_PER_STEP) {
+                    out.push((MAP_KEY, MAP_W, MAP_H, px));
+                    self.map = None;
+                    self.next = 1;
+                }
+            } else if self.next < JOBS {
+                out.push(bake_job(self.next));
+                self.next += 1;
+            }
+            self.done = self.next >= JOBS;
+        }
+        out
+    }
+
+    /// Every texture has been handed out.
+    pub fn done(&self) -> bool {
+        self.done
+    }
 }
 
 #[cfg(test)]
@@ -905,6 +1116,50 @@ mod tests {
 
     fn towns() -> Vec<(&'static str, f32, f32)> {
         crate::catalog::LOCATIONS.iter().map(|l| (l.id, l.x, l.y)).collect()
+    }
+
+    #[test]
+    fn background_bake_hands_every_texture_over() {
+        let mut bake = Bake::start();
+        let mut keys = Vec::new();
+        for _ in 0..600 {
+            keys.extend(bake.poll().into_iter().map(|b| b.0));
+            if bake.done() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(bake.done(), "bake finished");
+        keys.sort_unstable();
+        let mut want = vec![MAP_KEY, ICON_KEY, MARKER_KEY, BLOT_KEY];
+        want.sort_unstable();
+        assert_eq!(keys, want);
+    }
+
+    #[test]
+    fn row_sliced_map_matches_the_whole_bake() {
+        let t = towns();
+        let whole = bake_map(&t);
+        let mut b = MapBuild::new(&t);
+        let mut steps = 0;
+        let sliced = loop {
+            steps += 1;
+            if let Some(px) = b.step(ROWS_PER_STEP) {
+                break px;
+            }
+            assert!(steps < 10_000, "sliced bake did not finish");
+        };
+        assert!(steps > 100, "only {steps} steps: not actually sliced");
+        assert_eq!(sliced.len(), whole.len());
+        assert!(sliced == whole, "row-sliced map differs from the one-go bake");
+        // Odd slice sizes land on the same pixels too.
+        let mut b = MapBuild::new(&t);
+        let odd = loop {
+            if let Some(px) = b.step(7) {
+                break px;
+            }
+        };
+        assert!(odd == whole);
     }
 
     #[test]
