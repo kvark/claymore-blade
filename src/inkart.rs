@@ -885,10 +885,9 @@ impl Bake {
     /// The wasm slicing path, for native tests.
     #[cfg(test)]
     pub fn start_sliced() -> Self {
-        let mut b = Self::start();
-        b.force_sliced = true;
-        b.warmup = WASM_WARMUP;
-        b
+        // No background thread: the sliced path never reads the channel.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        Self { rx, next: 0, warmup: WASM_WARMUP, sliced: None, force_sliced: true, done: false }
     }
 
     fn slicing(&self) -> bool {
@@ -951,10 +950,10 @@ pub const BRUSH_TEX_W: u32 = 768;
 /// hit at (0, 0). chrome.rs places the blit from these.
 pub const BRUSH_BOX: [f32; 4] = [-0.56, -0.34, 0.18, 0.10];
 const BRUSH_R: f32 = 0.21;
-const BRUSH_T: f32 = 0.034;
+const BRUSH_T: f32 = 0.044;
 const BRUSH_A0: f32 = 2.7;
 const BRUSH_A1: f32 = 0.30;
-const BRUSH_RED: Rgba = [0.50, 0.008, 0.012, 1.0];
+const BRUSH_RED: Rgba = [0.82, 0.06, 0.05, 1.0];
 
 fn brush_taper(u: f32) -> f32 {
     let u = u.clamp(0.0, 1.0);
@@ -1048,7 +1047,7 @@ pub fn crit_brush(px_w: u32) -> Canvas {
         }
     }
     // Dark dried core, slightly toward the inner edge.
-    cv.fill(&ribbon(0.42, -BRUSH_T * 0.12, 0.08, 9), [0.16, 0.0, 0.003, 0.8]);
+    cv.fill(&ribbon(0.30, -BRUSH_T * 0.12, 0.08, 9), [0.30, 0.0, 0.004, 0.6]);
     // Flyaway hairs: thin tapered strokes lifting off the outer edge of the
     // tail half, following the stroke.
     for k in 0..7u32 {

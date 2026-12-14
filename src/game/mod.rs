@@ -176,6 +176,12 @@ pub struct Game {
     pub enemy_phase_beats: u32,
     /// Claw-windup cut-in (speed lines + camera push-in), presentation only.
     pub cutin: Option<CutIn>,
+    /// cutin.start of the claw cut-in whose art panel was cleared early
+    /// (Clare acted, or a new cut-in or crit started). Presentation only;
+    /// the cut-in's camera, streaks and timing are untouched.
+    pub claw_panel_cleared: Option<f32>,
+    /// A crit splash was on screen last tick (edge detection).
+    splash_seen: bool,
     /// Screen the ink wipe last revealed; a different mode starts a new wipe.
     pub shown_mode: Mode,
 }
@@ -214,6 +220,8 @@ impl Game {
             enemy_beat_at: None,
             enemy_phase_beats: 0,
             cutin: None,
+            claw_panel_cleared: None,
+            splash_seen: false,
             shown_mode: Mode::Title,
         }
     }
@@ -225,6 +233,36 @@ impl Game {
         self.enemy_beat_at = None;
         self.enemy_phase_beats = 0;
         self.cutin = None;
+        self.claw_panel_cleared = None;
+        self.splash_seen = false;
+    }
+
+    /// Clear the yoma claw cut-in panel now (it never covers the fighters
+    /// once Clare acts or a new cut-in or crit starts). Only the claw art
+    /// panel; a FLASH panel and the cut-in itself are unaffected.
+    pub(crate) fn clear_claw_panel(&mut self) {
+        if let Some(c) = self.cutin.as_ref() {
+            if c.kind == beats::CutInKind::Claw {
+                self.claw_panel_cleared = Some(c.start);
+            }
+        }
+    }
+
+    /// True while the claw art panel of the current cut-in is cleared.
+    pub fn claw_panel_hidden(&self) -> bool {
+        match (self.cutin.as_ref(), self.claw_panel_cleared) {
+            (Some(c), Some(start)) => c.kind == beats::CutInKind::Claw && c.start == start,
+            _ => false,
+        }
+    }
+
+    /// Latch the clear when a crit splash starts (called once per tick).
+    pub(crate) fn watch_crit_for_claw_panel(&mut self) {
+        let on = self.fx.splash.is_some();
+        if on && !self.splash_seen {
+            self.clear_claw_panel();
+        }
+        self.splash_seen = on;
     }
 
     pub fn persist(&self) {
@@ -298,6 +336,7 @@ impl Game {
             self.fx.drop_strikes();
         }
         self.fx.tick(dt);
+        self.watch_crit_for_claw_panel();
         if self.mode != self.shown_mode {
             self.shown_mode = self.mode;
             self.fx.start_wipe();
@@ -376,6 +415,9 @@ impl Game {
         }
         if let Some(tell) = self.enemy_tell.as_mut() {
             tell.resolve_at -= skip;
+        }
+        if let Some(start) = self.claw_panel_cleared.as_mut() {
+            *start -= skip;
         }
         if let Some(cut) = self.cutin.as_mut() {
             cut.start -= skip;

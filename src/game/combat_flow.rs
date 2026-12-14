@@ -156,6 +156,8 @@ impl Game {
             };
             act(combat, action.clone(), true);
         }
+        // Any player action clears a lingering yoma claw panel (visual only).
+        self.clear_claw_panel();
         let landed = self.combat.as_ref().map(|c| c.log.len() > log_len).unwrap_or(false);
         let flash_by = actor.as_ref().map(|a| a.0.clone());
         self.juice_from_act(&before, actor, &action, log_len);
@@ -216,6 +218,7 @@ impl Game {
         if id != "flash" {
             return;
         }
+        self.clear_claw_panel();
         self.cutin = Some(beats::flash_cutin(&unit_id, self.fx.time));
         self.fx.emit_hint(0.50, 0.72, beats::FLASH_CAPTION);
     }
@@ -1348,5 +1351,50 @@ mod tests {
         // Pressing Shift again after refocus is a fresh press.
         game.key(KeyCode::ShiftLeft, true);
         assert!(game.fast_forwarding());
+    }
+
+    #[test]
+    fn claw_panel_clears_when_clare_acts_or_a_new_cutin_or_crit_starts() {
+        // A claw cut-in on screen, panel not cleared.
+        let mut game = waiting_for_yoma(true);
+        assert_eq!(game.cutin.as_ref().map(|c| c.kind), Some(beats::CutInKind::Claw));
+        assert!(!game.claw_panel_hidden(), "panel shows while the claw winds up");
+
+        // Crit starts: splash rising edge clears the panel, and it stays cleared after the splash ends.
+        game.fx.splash = Some(crate::fx::Splash { x: 0.5, y: 0.5, life: 1.0, kill: false });
+        assert!(game.fx.splash.is_some());
+        game.watch_crit_for_claw_panel();
+        assert!(game.claw_panel_hidden(), "crit start clears the claw panel");
+        game.fx.splash = None;
+        game.watch_crit_for_claw_panel();
+        assert!(game.claw_panel_hidden(), "stays cleared after the crit");
+
+        // A new claw arms: a new start, so its panel shows again.
+        let mut game = waiting_for_yoma(true);
+        game.clear_claw_panel();
+        assert!(game.claw_panel_hidden());
+        let yoma = game.enemy_tell.as_ref().unwrap().unit_id.clone();
+        game.fx.time += 0.05;
+        game.cutin = Some(beats::rearm_cutin(None, &yoma, game.fx.time + 1.0, beats::ENEMY_WINDUP));
+        assert!(!game.claw_panel_hidden(), "a new claw cut-in shows its panel");
+
+        // A new FLASH cut-in clears the claw panel that was on screen.
+        let mut game = waiting_for_yoma(true);
+        let start = game.cutin.as_ref().unwrap().start;
+        game.arm_flash_cutin(&PlayerAction::Skill { id: "flash".into(), hex: Axial::new(5, 3) }, Some("raki".into()));
+        assert_eq!(game.cutin.as_ref().map(|c| c.kind), Some(beats::CutInKind::Flash));
+        assert_eq!(game.claw_panel_cleared, Some(start), "FLASH start clears the claw panel");
+
+        // Clare acts (WAIT is a player action): panel clears.
+        let mut game = adjacent_yoma(true);
+        game.cutin = Some(beats::rearm_cutin(None, "yoma-0", game.fx.time - 0.3, beats::ENEMY_WINDUP));
+        game.cutin.as_mut().unwrap().strike_at = game.fx.time + 5.0;
+        assert!(!game.claw_panel_hidden());
+        if game.combat_input_open() {
+            game.combat_act(PlayerAction::Wait);
+            assert!(game.claw_panel_hidden(), "Clare's action clears the claw panel");
+        } else {
+            panic!("input not open");
+        }
     }
 }
