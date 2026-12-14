@@ -48,9 +48,11 @@ pub enum Prop {
     Canopy,
     Pine,
     Rock,
+    /// Ruins: a broken robed statue on a plinth, head and one arm gone.
+    Statue,
 }
 
-pub const PROPS: [Prop; 8] = [
+pub const PROPS: [Prop; 9] = [
     Prop::Column,
     Prop::Arch,
     Prop::Wall,
@@ -59,6 +61,7 @@ pub const PROPS: [Prop; 8] = [
     Prop::Canopy,
     Prop::Pine,
     Prop::Rock,
+    Prop::Statue,
 ];
 
 impl Prop {
@@ -73,7 +76,7 @@ impl Prop {
     pub fn low(self) -> Prop {
         match self {
             Prop::Trunk | Prop::Canopy | Prop::Pine => Prop::Rock,
-            Prop::Column | Prop::Arch | Prop::Wall => Prop::Rubble,
+            Prop::Column | Prop::Arch | Prop::Wall | Prop::Statue => Prop::Rubble,
             p => p,
         }
     }
@@ -349,6 +352,11 @@ fn wall(b: &mut Builder) {
         b.boxy(c, [0.07, 0.11, 0.21], 0.0, 0.0);
         rot_z_from(b, start, c, a - std::f32::consts::FRAC_PI_2);
     }
+    // Carved pilasters flanking the window, with a moulded capital.
+    for x in [-0.62f32, 0.5] {
+        b.boxy([x, 0.85, 0.22], [0.07, 0.8, 0.04], 0.0, 0.0);
+        b.boxy([x, 1.68, 0.23], [0.1, 0.05, 0.06], 0.0, 0.0);
+    }
     // Merlons on the parapet that still stands.
     for i in 0..3 {
         b.boxy([-0.7 + i as f32 * 0.32, 1.98, 0.0], [0.09, 0.13, 0.21], 0.0, 0.0);
@@ -365,7 +373,9 @@ fn rubble(b: &mut Builder) {
         let e = [0.12 + 0.12 * h(i * 5 + 2), 0.08 + 0.08 * h(i * 5 + 3), 0.1 + 0.1 * h(i * 5 + 4)];
         b.boxy([r * a.cos(), e[1], r * a.sin()], e, a, 0.5 * (h(i + 70) - 0.5));
     }
-    b.tube(&[([-0.1, 0.18, 0.4], 0.18, 0.18), ([-0.1, 0.4, 0.4], 0.17, 0.17)], 8, 0.0, 0.12, 3);
+    b.tube(&[([-0.1, 0.18, 0.4], 0.18, 0.18), ([-0.1, 0.4, 0.4], 0.17, 0.17)], 6, 0.0, 0.12, 3);
+    // A carved slab (relief panel) lying tilted.
+    b.boxy([0.25, 0.1, -0.4], [0.42, 0.07, 0.26], 0.5, 0.18);
 }
 
 fn trunk(b: &mut Builder) {
@@ -399,18 +409,37 @@ fn trunk(b: &mut Builder) {
 }
 
 fn canopy(b: &mut Builder) {
-    // C1 forest crowns: short, thin fir boughs stepped up the top of the
-    // trunk, each sloping down and out, shortest at the tip, so the crown
-    // reads as a narrow conifer spire dissolving into the mist rather than
-    // a leaf clump (or a palm fan).
-    let n = 8u32;
-    for i in 0..n {
-        let k = i as f32 / (n - 1) as f32;
-        let a = i as f32 * 2.4 + 0.5 * h(600 + i);
-        let y0 = 3.75 + 0.75 * k;
-        let len = 0.72 - 0.42 * k + 0.12 * h(620 + i);
-        b.spray([0.03 + 0.03 * a.cos(), y0, 0.02 + 0.03 * a.sin()], a, len, 0.075, 640 + i);
+    // C1 forest crowns: a proper conifer mass. Five whorls of fir boughs
+    // run from well down the trunk up to the tip, each whorl a ring of
+    // long, broad, drooping boughs (flat double-sided feathers), longest
+    // at the bottom, so the crown reads as a full spruce rather than a
+    // bare pole.
+    let whorls = 5u32;
+    for w in 0..whorls {
+        let k = w as f32 / (whorls - 1) as f32;
+        let y0 = 2.2 + 2.25 * k;
+        // Lower rings are denser (7 boughs) and broader, so the skirt of
+        // the crown reads as a solid conifer mass rather than bare spokes.
+        let per = if w < 2 { 7u32 } else { 5u32 };
+        for j in 0..per {
+            let i = w * 7 + j;
+            let a = (j as f32 + 0.5 * (w % 2) as f32) / per as f32 * std::f32::consts::TAU + 0.4 * h(600 + i);
+            let len = (1.45 - 1.0 * k) * (0.85 + 0.3 * h(620 + i));
+            let width = 0.30 - 0.18 * k;
+            b.spray([0.03 + 0.04 * a.cos(), y0, 0.02 + 0.04 * a.sin()], a, len, width, 640 + i);
+        }
+        // A second, shorter ring between the lower whorls fills the gaps.
+        if w < 2 {
+            for j in 0..per {
+                let i = 100 + w * 7 + j;
+                let a = (j as f32 + 0.5 * ((w + 1) % 2) as f32) / per as f32 * std::f32::consts::TAU + 0.3 * h(700 + i);
+                let len = (1.05 - 0.5 * k) * (0.85 + 0.3 * h(720 + i));
+                b.spray([0.03 + 0.04 * a.cos(), y0 + 0.28, 0.02 + 0.04 * a.sin()], a, len, 0.22 - 0.06 * k, 740 + i);
+            }
+        }
     }
+    // Leader: a small upright tuft at the tip.
+    b.cone([0.05, 4.3, 0.03], 0.16, 0.45, 6, 690);
 }
 
 fn pine(b: &mut Builder) {
@@ -418,6 +447,30 @@ fn pine(b: &mut Builder) {
     for (i, (y, r, ht)) in [(0.55f32, 0.95f32, 1.3f32), (1.35, 0.78, 1.15), (2.1, 0.58, 1.0), (2.8, 0.38, 0.95)].iter().enumerate() {
         b.cone([0.0, *y, 0.0], *r, *ht, 9, 300 + i as u32 * 11);
     }
+}
+
+fn statue(b: &mut Builder) {
+    // A weathered robed figure on a stepped plinth: draped body tapering
+    // to the shoulders, broken off at the neck, one arm raised and broken.
+    b.boxy([0.0, 0.09, 0.0], [0.5, 0.09, 0.42], 0.15, 0.0);
+    b.boxy([0.0, 0.25, 0.0], [0.4, 0.07, 0.33], 0.15, 0.0);
+    b.tube(
+        &[
+            ([0.0, 0.32, 0.0], 0.3, 0.24),
+            ([0.0, 0.9, 0.0], 0.25, 0.2),
+            ([0.0, 1.45, 0.0], 0.2, 0.17),
+            ([0.02, 1.75, 0.0], 0.22, 0.17),
+            ([0.02, 1.9, 0.0], 0.1, 0.09),
+        ],
+        6,
+        0.0,
+        0.18,
+        77,
+    );
+    // Raised arm, snapped at the elbow.
+    b.tube(&[([0.2, 1.45, 0.08], 0.07, 0.07), ([0.42, 1.85, 0.12], 0.05, 0.05)], 4, 0.0, 0.25, 5);
+    // Fallen head / carved chunk at the foot.
+    b.boxy([0.42, 0.11, -0.32], [0.12, 0.11, 0.11], 0.6, 0.2);
 }
 
 fn rock(b: &mut Builder) {
@@ -436,6 +489,7 @@ pub fn kit() -> Kit {
             Prop::Arch => arch(&mut b),
             Prop::Wall => wall(&mut b),
             Prop::Rubble => rubble(&mut b),
+            Prop::Statue => statue(&mut b),
             Prop::Trunk => trunk(&mut b),
             Prop::Canopy => canopy(&mut b),
             Prop::Pine => pine(&mut b),
@@ -502,7 +556,7 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
             let hash = h(id + 33);
             let density = match biome {
                 Biome::Forest => 0.42,
-                Biome::Ruins => 0.22,
+                Biome::Ruins => 0.28,
                 Biome::Snow => 0.28,
             };
             if roll > density {
@@ -521,22 +575,29 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
                         push(&mut out, Prop::Rock);
                     }
                 }
-                Biome::Ruins => push(
-                    &mut out,
-                    match (pick * 6.0) as u32 {
-                        0 | 1 => Prop::Column,
-                        2 => Prop::Arch,
-                        3 => Prop::Wall,
-                        4 => Prop::Rubble,
-                        _ => {
-                            if hash < 0.5 {
-                                Prop::Trunk
-                            } else {
-                                Prop::Rock
+                Biome::Ruins => {
+                    push(
+                        &mut out,
+                        match (pick * 8.0) as u32 {
+                            0 | 1 => Prop::Column,
+                            2 => Prop::Arch,
+                            3 => Prop::Wall,
+                            4 | 5 => Prop::Rubble,
+                            6 => Prop::Statue,
+                            _ => {
+                                if hash < 0.5 {
+                                    Prop::Trunk
+                                } else {
+                                    Prop::Rock
+                                }
                             }
-                        }
-                    },
-                ),
+                        },
+                    );
+                    // Fallen masonry scattered beside the standing stones.
+                    if h(id + 51) < 0.2 {
+                        out.push(Placed { hex, prop: Prop::Rubble, hash: h(id + 52) });
+                    }
+                }
                 Biome::Snow => push(
                     &mut out,
                     if pick < 0.55 {
@@ -624,6 +685,7 @@ mod tests {
         let has = |b, p| layout(11, 9, b).iter().any(|x| x.prop == p);
         assert!(has(Biome::Forest, Prop::Canopy) && !has(Biome::Forest, Prop::Pine));
         assert!(has(Biome::Ruins, Prop::Arch) && has(Biome::Ruins, Prop::Column));
+        assert!(has(Biome::Ruins, Prop::Statue) && !has(Biome::Forest, Prop::Statue));
         assert!(has(Biome::Snow, Prop::Pine) && !has(Biome::Snow, Prop::Canopy));
         for p in PROPS {
             assert!(!p.low().tall());
@@ -648,8 +710,8 @@ mod tests {
             .fold(0.0, f32::max);
         assert!(shaft < 0.14, "slender shaft {shaft}");
         let (lo, _) = span(Prop::Canopy);
-        assert!(lo > 3.4, "canopy sits high {lo}");
-        assert!(k.ranges[Prop::Canopy.index()].1 < 400, "sparse canopy");
+        assert!(lo > 1.8 && lo < 2.6, "crown starts down the trunk {lo}");
+        assert!(k.ranges[Prop::Canopy.index()].1 < 3000, "canopy stays cheap");
         for p in PROPS {
             assert!((prop_top(p) - span(p).1).abs() < 1e-5);
         }
