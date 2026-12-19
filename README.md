@@ -44,7 +44,8 @@ Output is `dist/web`. GitHub Pages deploys that folder from `main`.
 | Island | WASD walk (A left, D right, W up the map), click a town |
 | Town | Hunt / Rest / Leave |
 | Hunt | click a hex to step, Cut / Guard / Wait / Raise on the bar, drag to pan, wheel to zoom |
-| Keys | 1 Cut, 2 Guard, 3 Aimed, T raise trans, Space wait, Esc back |
+| Keys | 1 Cut, 2 Guard, 3 quick skill (Clare: Quicksword), K skills, T raise trans, Space wait, Esc cancel/back |
+| Skills | Click SKILLS (or press K), pick a ready skill, then click a target hex. |
 
 Terrain/UI/SFX: [Kenney](https://kenney.nl) CC0. Faces and awakened bodies are original.
 
