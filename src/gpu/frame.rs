@@ -68,6 +68,8 @@ impl Renderer {
             ) {
                 self.draw_hex_overlays(&mut pass, game, w, h);
             }
+            // While yoma ink is visible: enemies, then ink, then heroes.
+            let split_ink = !game.fx.ink_drops.is_empty();
             if let mut pass = encoder.render(
                 "fighters",
                 gpu::RenderTargetSet {
@@ -79,11 +81,60 @@ impl Renderer {
                     depth_stencil: Some(gpu::RenderTarget {
                         view: self.depth_view,
                         init_op: gpu::InitOp::Load,
-                        finish_op: gpu::FinishOp::Discard,
+                        finish_op: if split_ink {
+                            gpu::FinishOp::Store
+                        } else {
+                            gpu::FinishOp::Discard
+                        },
                     }),
                 },
             ) {
-                self.draw_board(&mut pass, combat, game, w, h, true);
+                let layer = if split_ink {
+                    super::board::UnitLayer::BehindInk
+                } else {
+                    super::board::UnitLayer::All
+                };
+                self.draw_board_layer(&mut pass, combat, game, w, h, true, layer);
+            }
+            if split_ink {
+                if let mut pass = encoder.render(
+                    "yoma-ink",
+                    gpu::RenderTargetSet {
+                        colors: &[gpu::RenderTarget {
+                            view: target,
+                            init_op: gpu::InitOp::Load,
+                            finish_op: gpu::FinishOp::Store,
+                        }],
+                        depth_stencil: None,
+                    },
+                ) {
+                    self.draw_yoma_ink(&mut pass, game);
+                }
+                if let mut pass = encoder.render(
+                    "heroes",
+                    gpu::RenderTargetSet {
+                        colors: &[gpu::RenderTarget {
+                            view: target,
+                            init_op: gpu::InitOp::Load,
+                            finish_op: gpu::FinishOp::Store,
+                        }],
+                        depth_stencil: Some(gpu::RenderTarget {
+                            view: self.depth_view,
+                            init_op: gpu::InitOp::Load,
+                            finish_op: gpu::FinishOp::Discard,
+                        }),
+                    },
+                ) {
+                    self.draw_board_layer(
+                        &mut pass,
+                        combat,
+                        game,
+                        w,
+                        h,
+                        true,
+                        super::board::UnitLayer::Heroes,
+                    );
+                }
             }
         }
         if let mut pass = encoder.render(

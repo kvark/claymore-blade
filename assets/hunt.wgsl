@@ -192,9 +192,9 @@ fn vs_main(v: Vertex) -> VSOut {
         let aang = packed - floor(packed / 8.0) * 8.0;
         let apart = clamp(locals.pose.z, 0.0, 1.0);
         let fwd = vec3<f32>(sin(aang), 0.0, cos(aang));
-        let right = vec3<f32>(cos(aang), 0.0, -sin(aang));
-        // Trail tangent of the final swing at mid-sweep, in the attacker's frame.
-        let tang = normalize(fwd * 0.253 + right * 4.304 - vec3<f32>(0.0, 0.8075, 0.0));
+        // Split halves carry the killing swing's impact tangent in rim.xyz
+        // (yawed world space); their fixed rim lighting is restored below.
+        let tang = normalize(locals.rim.xyz);
         let n = normalize(cross(tang, fwd));
         let hgt = max(locals.color.w, 0.001);
         let wid = max(locals.world.w, 0.001);
@@ -268,6 +268,10 @@ fn vs_main(v: Vertex) -> VSOut {
     let facing = abs(dot(n, vec3<f32>(0.57735027)));
     let edge = 1.0 - facing;
     var rim = locals.rim;
+    if (half) {
+        // Yoma rim (YOMA_RIM); the ink hull has none.
+        rim = select(vec4<f32>(0.90, 0.06, 0.05, 0.4), vec4<f32>(0.0), abs(locals.mat.x - MAT_INK) < 0.5);
+    }
     var rim_k = edge * edge;
     if (locals.mat.y > 0.5) {
         rim.w = rim.w * (YOMA_RIM_LIGHT_FLOOR + (1.0 - YOMA_RIM_LIGHT_FLOOR) * sun);
@@ -950,17 +954,31 @@ fn c4_light(c: vec3<f32>, v: VSOut, fighter: bool) -> vec3<f32> {
 }
 
 @fragment
-fn fs_main(v: VSOut) -> @location(0) vec4<f32> {
+fn fs_main(v: VSOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var c = surface(v);
+    var cap = false;
     if (v.local.x >= 50.0) {
-        // Split half: drop the far side of the cut plane; the seam face is
-        // dark red flesh.
+        // Split half: drop the far side of the cut plane.
         let d = (v.local.x - 100.0) / 0.02;
         if (d < 0.0) {
             discard;
         }
-        let seam = 1.0 - smoothstep(0.0, 0.08, d);
-        c = vec4<f32>(mix(c.xyz, vec3<f32>(0.30, 0.025, 0.03), seam * 0.9), c.w);
+        // Yoma triangles are wound clockwise on screen when facing outward
+        // (the mesh mapping is a reflection), so a front-facing triangle is
+        // the inside of the cut half. Fill that inside with a flat dark-red cap.
+        let inside = front;
+        if (abs(v.mat.x - MAT_INK) < 0.5) {
+            // Keep the outer ink contour black; never draw the hull over a cap.
+            if (inside) {
+                discard;
+            }
+        } else if (inside) {
+            c = vec4<f32>(0.42, 0.018, 0.035, 1.0);
+            cap = true;
+        } else {
+            let seam = 1.0 - smoothstep(0.0, 0.025, d);
+            c = vec4<f32>(mix(c.xyz, vec3<f32>(0.42, 0.018, 0.035), seam * 0.9), c.w);
+        }
     }
     if (v.local.w > 0.0) {
         // Ink dissolve: dithered breakup creeping up from the ground, the
@@ -980,7 +998,7 @@ fn fs_main(v: VSOut) -> @location(0) vec4<f32> {
         let r = length(v.ndc * vec2<f32>(0.9, 1.0) - vec2<f32>(0.0, 0.1));
         return vec4<f32>(c.xyz * (1.0 - VIG_STRENGTH * 0.7 * smoothstep(VIG_IN, VIG_OUT, r)), 1.0);
     }
-    if (v.mat.x < 0.5 && v.color.w < 0.0) {
+    if (cap || (v.mat.x < 0.5 && v.color.w < 0.0)) {
         return c;
     }
     return vec4<f32>(c4_light(c.xyz, v, v.mat.x < 0.5), 1.0);
