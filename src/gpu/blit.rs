@@ -85,13 +85,14 @@ impl Renderer {
         let dx = p1[0] - p0[0];
         let dy = p1[1] - p0[1];
         let dist = ((dx / aspect.max(1e-3)).powi(2) + dy * dy).sqrt();
-        let steps = ((dist / (thick * 0.45).max(0.002)).ceil() as usize).clamp(2, 14);
+        let dot = self.tex("kenney/fx/circle.png");
+        let steps = ((dist / (thick * 0.22).max(0.0015)).ceil() as usize).clamp(3, 24);
         for i in 0..steps {
             let u = (i as f32 + 0.5) / steps as f32;
             let x = p0[0] + dx * u;
             let y = p0[1] + dy * u;
             let t = thick * (0.55 + 0.45 * u);
-            self.rect(rc, [x - t * aspect * 0.5, y - t * 0.5, t * aspect, t], tint);
+            self.blit(rc, dot, [x - t * aspect * 0.5, y - t * 0.5, t * aspect, t], tint);
         }
     }
 

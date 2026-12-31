@@ -602,7 +602,8 @@ pub(super) fn swing_ribbons(game: &Game, w: f32, h: f32) -> Vec<RibbonSeg> {
         let (head, tail, fade) = match clip {
             crate::fx::FightClip::Slash => {
                 let c = crate::skel::SLASH_CONTACT_U;
-                let s0 = (c - 0.06).max(0.0);
+                // Enemy claw ribbon fires on the strike, not the early telegraph coil.
+                let s0 = if u.side == Side::Enemy { c } else { (c - 0.05).max(0.0) };
                 let s1 = (c + 0.44).min(1.0);
                 if u_raw < s0 || u_raw > s1 {
                     continue;
@@ -636,14 +637,16 @@ pub(super) fn swing_ribbons(game: &Game, w: f32, h: f32) -> Vec<RibbonSeg> {
             .find(|(hx, _)| *hx == cell)
             .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
             .unwrap_or(0.0);
+        // Match draw_units facing convention so the arc sweeps forward across the target.
         let face = (u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
-            + (yaw as f32) * std::f32::consts::FRAC_PI_2;
+            + (yaw as f32) * std::f32::consts::FRAC_PI_2
+            + std::f32::consts::PI;
         let (fwd_x, fwd_z) = (face.cos(), face.sin());
         let (right_x, right_z) = (-fwd_z, fwd_x);
         let enemy = u.side == Side::Enemy;
         let unit_size = size * figure_size(&u.template_id);
-        let reach = unit_size * if enemy { 1.85 } else { 2.05 };
-        let base_y = ground + unit_size * if enemy { 1.05 } else { 1.15 };
+        let reach = unit_size * if enemy { 1.75 } else { 1.95 };
+        let base_y = ground + unit_size * if enemy { 1.05 } else { 1.10 };
 
         let project = |s: f32, radial_mul: f32, y_off: f32| -> [f32; 2] {
             let ang = -1.35 + s * 2.60;

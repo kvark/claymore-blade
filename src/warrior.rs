@@ -48,11 +48,11 @@ pub struct Look {
 
 pub const CLARE: Look = Look {
     hair: Hair::Bob,
-    hair_rgb: [0.96, 0.91, 0.70],
-    suit: [0.88, 0.88, 0.92],
-    armor: [0.11, 0.12, 0.15],
-    cape_out: [0.64, 0.62, 0.72],
-    cape_in: [0.30, 0.29, 0.39],
+    hair_rgb: [0.98, 0.90, 0.62],
+    suit: [0.90, 0.90, 0.94],
+    armor: [0.07, 0.08, 0.11],
+    cape_out: [0.60, 0.58, 0.70],
+    cape_in: [0.26, 0.25, 0.36],
     pauldron: 1.0,
     blade: 0.72,
     kid: false,
@@ -686,10 +686,16 @@ pub fn warrior_palette(p: &PoseInput) -> [[f32; 12]; JOINTS] {
     // Torso: half the yaw whip (arms pivot apart), lean as a pitch.
     out[1] = joint(piv[1], d(1), dyaw(1) * 0.5, dlean(1) * 0.5);
     out[2] = joint(piv[2], d(2), dyaw(2), dlean(2) * 0.4);
-    // Sword arm: lean drives the swing (negative lean raises the blade).
+    // Sword & off arms: tether shoulder translation to torso so the pauldron
+    // stays connected through deep windups; rotation drives the big greatsword arc.
+    let tether = |i: usize| {
+        let a = d(1);
+        let b = d(i);
+        [a[0] + (b[0] - a[0]) * 0.22, a[1] + (b[1] - a[1]) * 0.30, a[2] + (b[2] - a[2]) * 0.22]
+    };
     let raise = if p.acting { 0.18 } else { 0.0 };
-    out[3] = joint(piv[3], d(3), dyaw(3) * 0.6, dlean(3) * 1.6 - raise);
-    out[4] = joint(piv[4], d(4), dyaw(4) * 0.5, dlean(4) * 0.8);
+    out[3] = joint(piv[3], tether(3), dyaw(3) * 0.65, dlean(3) * 1.55 - raise);
+    out[4] = joint(piv[4], tether(4), dyaw(4) * 0.5, dlean(4) * 0.8);
     out[5] = joint(piv[5], d(5), 0.0, dlean(5) * 0.5);
     out[6] = joint(piv[6], d(6), 0.0, dlean(6) * 0.5);
     // Cape hem: follows the torso, lags behind motion and billows.

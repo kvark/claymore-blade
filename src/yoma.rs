@@ -38,9 +38,9 @@ pub const COMMON: Look = Look {
     eye: [0.98, 0.80, 0.16],
     claw_base: [0.85, 0.81, 0.72],
     claw_tip: [0.64, 0.06, 0.05],
-    arm_reach: 1.0,
-    claw_scale: 1.0,
-    jaw_scale: 1.0,
+    arm_reach: 1.08,
+    claw_scale: 1.28,
+    jaw_scale: 1.28,
 };
 
 pub const STRETCH: Look = Look {
@@ -511,10 +511,16 @@ pub fn yoma_palette(p: &PoseInput) -> [[f32; 12]; JOINTS] {
     out[0] = joint(piv[0], d(0), dyaw(0), 0.0);
     out[1] = joint(piv[1], d(1), dyaw(1) * 0.55, dlean(1) * 0.55);
     out[2] = joint(piv[2], d(2), dyaw(2) * 0.8, dlean(2) * 0.5);
+    // Tether shoulder sockets to torso so gangly arms stay attached during lunges.
+    let tether = |i: usize| {
+        let a = d(1);
+        let b = d(i);
+        [a[0] + (b[0] - a[0]) * 0.25, a[1] + (b[1] - a[1]) * 0.30, a[2] + (b[2] - a[2]) * 0.25]
+    };
     // Right rake arm: big predatory overhead swing
-    out[3] = joint(piv[3], d(3), dyaw(3) * 0.65, dlean(3) * 1.45);
+    out[3] = joint(piv[3], tether(3), dyaw(3) * 0.65, dlean(3) * 1.45);
     // Left claw arm: counter-rakes on swings
-    out[4] = joint(piv[4], d(4), dyaw(4) * 0.55, dlean(4) * 1.05);
+    out[4] = joint(piv[4], tether(4), dyaw(4) * 0.55, dlean(4) * 1.05);
     out[5] = joint(piv[5], d(5), 0.0, dlean(5) * 0.45);
     out[6] = joint(piv[6], d(6), 0.0, dlean(6) * 0.45);
     // Elongated lower jaw: follows the head and snaps wider open during attacks / hurt.
