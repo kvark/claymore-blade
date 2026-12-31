@@ -1434,6 +1434,13 @@ impl Bake {
     pub fn done(&self) -> bool {
         self.done
     }
+
+    /// A bake that only delivers what the test sends.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn held() -> (Self, std::sync::mpsc::Sender<Baked>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Self { rx, done: false }, tx)
+    }
 }
 
 #[cfg(test)]
@@ -1564,22 +1571,48 @@ enum Slot {
 
 type LoadResult = (&'static str, Result<PaintedImage, String>);
 
+/// Wasm: one in-flight request. Its callbacks stay alive until the main loop
+/// collects the completion, which happens outside of either callback.
+#[cfg(target_arch = "wasm32")]
+struct PendingFetch {
+    xhr: web_sys::XmlHttpRequest,
+    completed: std::rc::Rc<std::cell::Cell<bool>>,
+    _onload: wasm_bindgen::closure::Closure<dyn FnMut()>,
+    _onerror: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for PendingFetch {
+    fn drop(&mut self) {
+        self.xhr.set_onload(None);
+        self.xhr.set_onerror(None);
+        if !self.completed.get() {
+            let _ = self.xhr.abort();
+        }
+    }
+}
+
 /// Loads painted portrait files off the frame's critical path and keeps the
 /// decoded pixels in CPU memory, so reopening the Codex only re-uploads them.
-/// Native: a background thread reads and decodes. Wasm: an asynchronous XHR
-/// delivers the bytes, and each image is decoded on a later poll, one per
-/// poll. Each key is tried at most once per session; a failure is logged
-/// once and remembered.
+/// Native: one background worker reads and decodes queued jobs in order.
+/// Wasm: an asynchronous XHR delivers the bytes, and each image is decoded on
+/// a later poll, one per poll. Each key is tried at most once per session; a
+/// failure is logged once and remembered.
 #[derive(Default)]
 pub struct PaintedLoader {
     slots: std::collections::HashMap<&'static str, Slot>,
     #[cfg(not(target_arch = "wasm32"))]
     rx: Option<std::sync::mpsc::Receiver<LoadResult>>,
+    /// Job queue of the single native worker. Dropping the sender ends it.
     #[cfg(not(target_arch = "wasm32"))]
-    tx: Option<std::sync::mpsc::Sender<LoadResult>>,
+    jobs: Option<std::sync::mpsc::Sender<&'static str>>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    worker_ids: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<std::thread::ThreadId>>>,
     /// Wasm: fetched file bytes waiting to be decoded.
     #[cfg(target_arch = "wasm32")]
     fetched: std::rc::Rc<std::cell::RefCell<Vec<LoadResult>>>,
+    #[cfg(target_arch = "wasm32")]
+    pending: Vec<PendingFetch>,
 }
 
 impl PaintedLoader {
@@ -1591,17 +1624,29 @@ impl PaintedLoader {
         self.slots.insert(key, Slot::Loading);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.tx.is_none() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.tx = Some(tx);
-                self.rx = Some(rx);
+            if self.jobs.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel::<LoadResult>();
+                let (jobs, queue) = std::sync::mpsc::channel::<&'static str>();
+                #[cfg(test)]
+                let worker_ids = self.worker_ids.clone();
+                let spawned = std::thread::Builder::new().name("painted-portrait".into()).spawn(move || {
+                    for key in queue {
+                        #[cfg(test)]
+                        worker_ids.lock().unwrap().insert(std::thread::current().id());
+                        if tx.send((key, crate::io::load_rgba(key))).is_err() {
+                            break;
+                        }
+                    }
+                });
+                if spawned.is_ok() {
+                    self.jobs = Some(jobs);
+                    self.rx = Some(rx);
+                }
             }
-            let tx = self.tx.clone().unwrap();
-            let spawned = std::thread::Builder::new().name("painted-portrait".into()).spawn(move || {
-                let _ = tx.send((key, crate::io::load_rgba(key)));
-            });
-            if spawned.is_err() {
+            let queued = self.jobs.as_ref().is_some_and(|jobs| jobs.send(key).is_ok());
+            if !queued {
                 // No thread: fall back to loading here, still only once.
+                self.jobs = None;
                 let r = crate::io::load_rgba(key);
                 self.finish(key, r);
             }
@@ -1611,8 +1656,11 @@ impl PaintedLoader {
             if key.starts_with("portrait/") {
                 let r = crate::io::load_rgba(key);
                 self.finish(key, r);
-            } else if let Err(e) = fetch_async(key, self.fetched.clone()) {
-                self.finish(key, Err(e));
+            } else {
+                match fetch_async(key, self.fetched.clone()) {
+                    Ok(p) => self.pending.push(p),
+                    Err(e) => self.finish(key, Err(e)),
+                }
             }
         }
     }
@@ -1622,12 +1670,28 @@ impl PaintedLoader {
         let mut results: Vec<LoadResult> = Vec::new();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(rx) = &self.rx {
-            while let Ok(r) = rx.try_recv() {
-                results.push(r);
+            loop {
+                match rx.try_recv() {
+                    Ok(r) => results.push(r),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        // The worker died (a panic while decoding). Remember
+                        // every unfinished load as failed so none is stuck.
+                        for (key, slot) in &self.slots {
+                            if matches!(slot, Slot::Loading) && !results.iter().any(|(k, _)| k == key) {
+                                results.push((*key, Err("painted portrait worker stopped".into())));
+                            }
+                        }
+                        self.rx = None;
+                        self.jobs = None;
+                        break;
+                    }
+                }
             }
         }
         #[cfg(target_arch = "wasm32")]
         {
+            self.pending.retain(|p| !p.completed.get());
             // Decode at most one fetched file per poll.
             let next = self.fetched.borrow_mut().pop();
             if let Some((key, bytes)) = next {
@@ -1673,18 +1737,30 @@ impl PaintedLoader {
     pub fn requested(&self, key: &str) -> bool {
         self.slots.contains_key(key)
     }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn has_worker(&self) -> bool {
+        self.jobs.is_some()
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn worker_threads(&self) -> usize {
+        self.worker_ids.lock().unwrap().len()
+    }
 }
 
 /// Wasm: start an asynchronous GET; the bytes (or an error) land in out.
 #[cfg(target_arch = "wasm32")]
-fn fetch_async(key: &'static str, out: std::rc::Rc<std::cell::RefCell<Vec<LoadResult>>>) -> Result<(), String> {
+fn fetch_async(key: &'static str, out: std::rc::Rc<std::cell::RefCell<Vec<LoadResult>>>) -> Result<PendingFetch, String> {
     use wasm_bindgen::JsCast;
     let xhr = web_sys::XmlHttpRequest::new().map_err(|e| format!("{e:?}"))?;
     xhr.override_mime_type("text/plain; charset=x-user-defined").map_err(|e| format!("{e:?}"))?;
     xhr.open_with_async("GET", key, true).map_err(|e| format!("{e:?}"))?;
+    let completed = std::rc::Rc::new(std::cell::Cell::new(false));
     let x = xhr.clone();
     let done = out.clone();
-    let onload = wasm_bindgen::closure::Closure::once_into_js(move || {
+    let loaded = completed.clone();
+    let onload = wasm_bindgen::closure::Closure::once(move || {
         let status = x.status().unwrap_or(0);
         let r = if status != 200 {
             Err(format!("GET {key} -> {status}"))
@@ -1692,12 +1768,20 @@ fn fetch_async(key: &'static str, out: std::rc::Rc<std::cell::RefCell<Vec<LoadRe
             let text = x.response_text().ok().flatten().unwrap_or_default();
             Ok((0, 0, text.chars().map(|c| { let u = c as u32; if u < 256 { u as u8 } else { (u & 0xff) as u8 } }).collect()))
         };
-        done.borrow_mut().push((key, r));
+        if !loaded.replace(true) {
+            done.borrow_mut().push((key, r));
+        }
     });
-    xhr.set_onload(Some(onload.unchecked_ref()));
-    let onerror = wasm_bindgen::closure::Closure::once_into_js(move || {
-        out.borrow_mut().push((key, Err(format!("GET {key} failed"))));
+    let failed = completed.clone();
+    let onerror = wasm_bindgen::closure::Closure::once(move || {
+        if !failed.replace(true) {
+            out.borrow_mut().push((key, Err(format!("GET {key} failed"))));
+        }
     });
-    xhr.set_onerror(Some(onerror.unchecked_ref()));
-    xhr.send().map_err(|e| format!("{e:?}"))
+    xhr.set_onload(Some(onload.as_ref().unchecked_ref()));
+    xhr.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+    // On a send error, dropping the pending request detaches both callbacks.
+    let pending = PendingFetch { xhr, completed, _onload: onload, _onerror: onerror };
+    pending.xhr.send().map_err(|e| format!("{e:?}"))?;
+    Ok(pending)
 }
