@@ -132,6 +132,9 @@ impl Game {
                         Mode::World | Mode::Intro => {
                             // Persist first so Continue restores the island, not a stale fight.
                             self.persist();
+                            // Continue must reflect the actual save, even on a first hunt
+                            // or when the storage write above failed.
+                            self.has_save = save::load_save().is_some();
                             self.mode = Mode::Title;
                             self.esc_arm = 0.0;
                         }
