@@ -185,6 +185,9 @@ pub struct CombatState {
     pub id: String,
     pub title: String,
     pub seed: u32,
+    /// Hit rolls advance across actions and survive saving mid-hunt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hit_rng: Option<crate::rng::Rng>,
     pub turn: usize,
     pub round: i32,
     pub order: Vec<String>,

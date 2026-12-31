@@ -47,10 +47,16 @@ pub(crate) fn apply_zone(
     aimed: bool,
     unblockable: bool,
 ) {
-    let mut rng = Rng::new(state.seed.wrapping_add(state.round as u32 * 31 + state.turn as u32));
     let Some(atk) = state.units.iter().find(|u| u.id == actor_id).cloned() else {
         return;
     };
+    // Keep the first roll compatible with older saves, then use the running
+    // stream so identical attacks in a turn do not repeat the same outcome.
+    let initial_seed = state
+        .seed
+        .wrapping_add((state.round as u32).wrapping_mul(31))
+        .wrapping_add(state.turn as u32);
+    let mut rng = state.hit_rng.take();
     for &cell in cells {
         let targets: Vec<_> = state
             .units
@@ -90,7 +96,7 @@ pub(crate) fn apply_zone(
                 strikes: true,
             };
             let (kind, dmg) = resolve_hit(
-                &mut rng,
+                rng.get_or_insert_with(|| Rng::new(initial_seed)),
                 &atk,
                 &def,
                 &skill,
@@ -100,6 +106,7 @@ pub(crate) fn apply_zone(
             apply_damage(state, &tid, dmg, kind, &atk.name);
         }
     }
+    state.hit_rng = rng;
 }
 
 pub(crate) fn apply_damage(
@@ -437,6 +444,37 @@ mod tests {
             hp_after < hp_before,
             "Cut should reduce HP (before {hp_before} after {hp_after})"
         );
+    }
+
+    #[test]
+    fn a_second_cut_rolls_again_even_after_saving_mid_turn() {
+        let encounter = catalog::encounter("doga-yoma").unwrap();
+        let mut state = create_battle(encounter, &["clare".into()], 859);
+        state.turn = state.order.iter().position(|id| id == "clare").unwrap();
+        let index = state.units.iter().position(|u| u.id == "yoma-0").unwrap();
+        let target = core_hex(&state.units[index]);
+        let hp = state.units[index].hp;
+        let clare = current_unit_mut(&mut state).unwrap();
+        clare.origin = hex_neighbors(target)[0];
+        clare.ap = 3;
+        let attack = PlayerAction::Skill {
+            id: "cut".into(),
+            hex: target,
+        };
+        assert!(legal_targets(&state, "clare", "cut").contains(&target));
+        assert_eq!(current_unit(&state).unwrap().ap, 3);
+
+        act(&mut state, attack.clone(), true);
+        assert_eq!(state.units[index].hp, hp, "first roll misses");
+        assert_eq!(current_unit(&state).unwrap().ap, 2);
+
+        let mut resumed: CombatState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        act(&mut state, attack.clone(), true);
+        act(&mut resumed, attack, true);
+        assert!(state.units[index].hp < hp, "second Cut should roll a hit");
+        assert_eq!(resumed.units[index].hp, state.units[index].hp);
+        assert_eq!(current_unit(&resumed).unwrap().ap, 1);
     }
 
     #[test]
