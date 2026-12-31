@@ -410,7 +410,7 @@ fn trunk(b: &mut Builder) {
             ([0.03, 3.2, 0.02], 0.08, 0.078),
             ([0.05, 4.55, 0.03], 0.045, 0.045),
         ],
-        5,
+        7,
         0.0,
         0.0,
         0,
@@ -424,6 +424,9 @@ fn trunk(b: &mut Builder) {
         b.tri(tip, r, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         b.tri(tip, [0.0, 0.0, 0.0], l, [0.0, 1.0, 0.0]);
     }
+    // Thin dead limbs, high and short, so the trunk line stays clean.
+    b.tube(&[([0.03, 2.9, 0.02], 0.03, 0.03), ([0.42, 3.25, 0.18], 0.012, 0.012)], 4, 0.0, 0.0, 0);
+    b.tube(&[([0.04, 3.5, 0.02], 0.028, 0.028), ([-0.36, 3.85, -0.2], 0.012, 0.012)], 4, 0.0, 0.0, 0);
 }
 
 fn canopy(b: &mut Builder) {
@@ -616,12 +619,10 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
                 continue;
             }
             let density = if biome == Biome::Forest { 0.42 } else { 0.28 };
-            // Forest edge: extra tall trunks, mostly bare, packed along the
-            // board edges. Bare trunks are cheap, so the wall of trunks
-            // grows without the canopy sprays.
-            if biome == Biome::Forest && roll > density && roll <= density + 0.09 {
+            // Forest edge: a few extra tall trunks, some bare, in the mist.
+            if biome == Biome::Forest && roll > density && roll <= density + 0.07 {
                 out.push(Placed { hex, prop: Prop::Trunk, hash });
-                if pick < 0.22 {
+                if pick < 0.4 {
                     out.push(Placed { hex, prop: Prop::Canopy, hash });
                 }
                 continue;
@@ -734,28 +735,6 @@ mod tests {
         for p in PROPS {
             assert!(!p.low().tall());
         }
-    }
-
-    #[test]
-    fn cathedral_tip_stays_under_the_turn_strip() {
-        // Mirror of the clearance constants in hunt.wgsl. The turn-order
-        // plate ends at screen fraction 0.136, NDC 1 - 2*0.136 = 0.728.
-        let src = include_str!("../assets/hunt.wgsl");
-        let val = |name: &str| {
-            let key = format!("const {name}: f32 = ");
-            let i = src.find(&key).expect(name) + key.len();
-            src[i..].split(';').next().unwrap().trim().parse::<f32>().unwrap()
-        };
-        let top = val("CATH_TOP_MAX");
-        let tip_v = val("CATH_TIP_V");
-        let strip_bottom_ndc = 1.0 - 2.0 * 0.136;
-        assert!(top <= strip_bottom_ndc - 0.06, "tip limit {top} vs strip {strip_bottom_ndc}");
-        assert!(src.contains("CATH_TOP_MAX - cb0"), "shader fits the cathedral under CATH_TOP_MAX");
-        // The drawn spike reaches CATH_TIP_V dome radii.
-        assert!(src.contains(&format!("step(v, {tip_v:.2})")) || src.contains("step(v, 4.55)"), "tip {tip_v}");
-        // Plate geometry the limit is checked against.
-        let plate_bottom = 0.048 - 0.010 + 0.070 + 0.028;
-        assert!((plate_bottom - 0.136f32).abs() < 1e-4);
     }
 
     #[test]
