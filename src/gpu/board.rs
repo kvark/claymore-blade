@@ -237,7 +237,53 @@ impl Renderer {
                 rc.bind_vertex(0, self.prism.into());
                 continue;
             }
-            // Prefer archive GLB for remaining units (bosses / fallback).
+            // Original procedural bosses (boss.rs): Ophelia and the worm.
+            if let Some(boss) = boss_for(self, &u.template_id, u.side) {
+                let face = (u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
+                    + (yaw as f32) * std::f32::consts::FRAC_PI_2
+                    + std::f32::consts::PI;
+                let scale = unit_size * BOSS_PROC_SCALE * unit_tier_scale(&u.template_id, u.side);
+                let body = archive_body(ArchiveKind::Valefor);
+                let pose_in = PoseInput {
+                    x,
+                    z,
+                    size: unit_size,
+                    facing: u.facing,
+                    cam_yaw: yaw,
+                    time: t
+                        + (u.id.bytes().fold(0u32, |a, b| a.wrapping_add(b as u32)) as f32) * 0.07,
+                    color: u.color,
+                    side: u.side,
+                    acting,
+                    hurt: hurt && acting,
+                    trans: u.trans,
+                    clip,
+                    clip_u,
+                };
+                let joints = if u.template_id == "worm" {
+                    crate::boss::worm_palette(&pose_in)
+                } else {
+                    crate::boss::ophelia_palette(&pose_in)
+                };
+                let locals = HuntLocal {
+                    world: [x, ground, z, scale * BOSS_PROC_WIDTH],
+                    color: [1.0, 1.0, 1.0, scale],
+                    pose: [face.cos(), face.sin(), 0.0, 0.04 + glow * 0.2],
+                    rim: body.rim,
+                    mat: [0.0, nest::YOMA_TOON, WARRIOR_KEEP_ALBEDO, 0.0],
+                    joints,
+                };
+                let (first, count) = boss.drawn;
+                rc.bind_vertex(0, boss.buf.into());
+                let hull = nest::ink_hull_px(locals, nest::hull_px(&u.template_id, u.side));
+                for locals in [locals, hull] {
+                    rc.bind(1, &HuntDraw { locals });
+                    rc.draw(first, count, 0, 1);
+                }
+                rc.bind_vertex(0, self.prism.into());
+                continue;
+            }
+            // Remaining archive meshes (player fallbacks). Enemies no longer use valefor.
             let archive = archive_mesh_for(self, &u.template_id, u.side);
             if let Some((kind, buf, count)) = archive {
                 let face = (u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
@@ -502,20 +548,20 @@ pub(super) fn archive_mesh_for<'a>(
     match template_id {
         "clare" => pick(ArchiveKind::Clare, r.vika),
         "miria" | "helen" | "deneve" => pick(ArchiveKind::Vika, r.vika),
-        "yoma" | "yoma_stretch" => pick(ArchiveKind::Valefor, r.valefor),
+        "yoma" | "yoma_stretch" => None,
         // Raki: the same archive human at kid scale, in warm dark travel clothes.
         "raki" => pick(ArchiveKind::Kid, r.vika),
-        "ophelia" | "worm" => pick(ArchiveKind::Valefor, r.valefor),
+        "ophelia" | "worm" => None,
         _ => match side {
             Side::Player => pick(ArchiveKind::Vika, r.vika),
-            Side::Enemy => pick(ArchiveKind::Valefor, r.valefor),
+            Side::Enemy => None,
         },
     }
 }
 
 /// True when the unit draws a 3D body (so the floating 2D portrait should step aside).
 pub(super) fn unit_has_archive_mesh(r: &Renderer, template_id: &str, side: Side) -> bool {
-    warrior_for(r, template_id, side).is_some() || archive_mesh_for(r, template_id, side).is_some()
+    warrior_for(r, template_id, side).is_some() || yoma_for(r, template_id, side).is_some() || boss_for(r, template_id, side).is_some() || archive_mesh_for(r, template_id, side).is_some()
 }
 
 /// Warrior mesh height per hex radius times \`figure_size\`: the procedural
@@ -559,6 +605,24 @@ pub(super) fn warrior_for<'a>(r: &'a Renderer, template_id: &str, side: Side) ->
         return None;
     }
     r.warriors.iter().find(|w| w.id == template_id)
+}
+
+/// Boss scale: awakened tier already multiplies this, matching the old valefor height.
+pub(super) const BOSS_PROC_SCALE: f32 = 1.85;
+pub(super) const BOSS_PROC_WIDTH: f32 = 1.15;
+
+/// Procedural Ophelia / worm, and any other enemy that used to fall back to valefor.
+pub(super) fn boss_for<'a>(r: &'a Renderer, template_id: &str, side: Side) -> Option<&'a WarriorGpu> {
+    if side != Side::Enemy {
+        return None;
+    }
+    let id = match template_id {
+        "ophelia" => "ophelia",
+        "worm" => "worm",
+        "yoma" | "yoma_stretch" => return None,
+        _ => "worm",
+    };
+    r.warriors.iter().find(|w| w.id == id)
 }
 
 /// The procedural Yoma for common and Long Yoma enemies.
