@@ -24,6 +24,7 @@ pub mod portrait_art;
 pub mod rng;
 pub mod skel;
 pub mod warrior;
+pub mod yoma;
 pub mod world;
 
 pub use app::run;

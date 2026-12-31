@@ -142,6 +142,29 @@ impl Renderer {
     /// per frame before render; cheap when nothing is pending).
     pub fn poll_art(&mut self, context: &gpu::Context) {
         super::util::retire_uploads(context);
+        // Upload original procedural Yoma models once (avoids touching create.rs).
+        if !self.warriors.iter().any(|w| w.id == "yoma") {
+            for id in ["yoma", "yoma_stretch"] {
+                let mesh = crate::yoma::build(&crate::yoma::look_for(id));
+                let verts: Vec<MeshVertex> = mesh
+                    .verts
+                    .iter()
+                    .map(|&(pos, normal, joints, weights, color)| MeshVertex {
+                        pos,
+                        normal,
+                        joints,
+                        weights,
+                        color,
+                    })
+                    .collect();
+                self.warriors.push(WarriorGpu {
+                    id,
+                    buf: super::util::upload_slice(context, id, &verts),
+                    sheathed: mesh.sheathed,
+                    drawn: mesh.drawn,
+                });
+            }
+        }
         let Some(bake) = self.ink_bake.as_mut() else {
             return;
         };

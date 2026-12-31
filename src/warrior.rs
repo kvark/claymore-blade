@@ -48,13 +48,13 @@ pub struct Look {
 
 pub const CLARE: Look = Look {
     hair: Hair::Bob,
-    hair_rgb: [0.96, 0.90, 0.66],
-    suit: [0.84, 0.84, 0.88],
-    armor: [0.12, 0.13, 0.16],
-    cape_out: [0.07, 0.065, 0.095],
-    cape_in: [0.46, 0.44, 0.52],
+    hair_rgb: [0.96, 0.91, 0.70],
+    suit: [0.88, 0.88, 0.92],
+    armor: [0.11, 0.12, 0.15],
+    cape_out: [0.64, 0.62, 0.72],
+    cape_in: [0.30, 0.29, 0.39],
     pauldron: 1.0,
-    blade: 0.62,
+    blade: 0.72,
     kid: false,
 };
 
@@ -64,26 +64,26 @@ pub fn look_for(template_id: &str) -> Look {
         "clare" => CLARE,
         "miria" => Look {
             hair: Hair::Long,
-            hair_rgb: [0.84, 0.84, 0.88],
-            cape_out: [0.08, 0.10, 0.15],
-            cape_in: [0.38, 0.43, 0.52],
+            hair_rgb: [0.86, 0.87, 0.92],
+            cape_out: [0.54, 0.60, 0.70],
+            cape_in: [0.24, 0.29, 0.38],
             ..CLARE
         },
         "helen" => Look {
             hair: Hair::Short,
-            hair_rgb: [0.88, 0.80, 0.62],
-            cape_out: [0.14, 0.10, 0.09],
-            cape_in: [0.50, 0.43, 0.40],
-            pauldron: 1.15,
+            hair_rgb: [0.90, 0.82, 0.64],
+            cape_out: [0.64, 0.56, 0.55],
+            cape_in: [0.32, 0.26, 0.27],
+            pauldron: 1.12,
             ..CLARE
         },
         "deneve" => Look {
             hair: Hair::Tail,
-            hair_rgb: [0.92, 0.92, 0.94],
-            armor: [0.18, 0.18, 0.21],
-            cape_out: [0.10, 0.10, 0.11],
-            cape_in: [0.42, 0.42, 0.46],
-            blade: 0.66,
+            hair_rgb: [0.92, 0.92, 0.95],
+            armor: [0.16, 0.17, 0.20],
+            cape_out: [0.56, 0.58, 0.62],
+            cape_in: [0.26, 0.27, 0.31],
+            blade: 0.76,
             ..CLARE
         },
         "raki" => Look {
@@ -295,25 +295,46 @@ impl Builder {
         }
     }
 
-    /// A greatsword from the pommel end 'hilt' along 'dir', flat across 'flat'.
+    /// Iconic Claymore greatsword from the pommel end 'hilt' along 'dir',
+    /// flat across 'flat': heavy pommel, long two-handed grip, flared winged
+    /// cross-guard with central emblem boss, and broad straight fuller blade.
     #[allow(clippy::too_many_arguments)]
     fn sword(&mut self, hilt: V3, dir: V3, flat: V3, blade: f32, bind: Bind, steel: u32, dark: u32) {
         let d = norm(dir);
-        let grip = 0.075;
+        let grip = 0.105;
         let guard = add(hilt, mul(d, grip));
         let tip = add(guard, mul(d, blade));
-        // Pommel + leather grip.
-        self.blob(hilt, [0.012, 0.012, 0.012], bind, dark);
-        self.tube(&[(hilt, 0.008, 0.008), (guard, 0.008, 0.008)], 6, flat, bind, dark);
-        // Cross-guard: a short bar across the flat.
         let w = norm(cross(d, cross(flat, d)));
-        self.tube(&[(sub(guard, mul(w, 0.045)), 0.009, 0.009), (add(guard, mul(w, 0.045)), 0.009, 0.009)], 6, d, bind, dark);
-        // Blade: flat diamond section, the Claymore broad straight blade,
-        // narrowing only near the point.
-        let base = add(guard, mul(d, 0.01));
-        let shoulder = add(guard, mul(d, blade * 0.88));
+        let fuller = pack([0.36, 0.39, 0.46], 1.0);
+        // Heavy silver-trimmed pommel + two-handed leather grip.
+        self.blob(hilt, [0.015, 0.015, 0.015], bind, steel);
+        self.tube(&[(hilt, 0.0085, 0.0085), (guard, 0.0095, 0.0095)], 6, flat, bind, dark);
+        // Flared winged cross-guard curving slightly toward the blade + central boss.
+        let wing = 0.068;
+        let flare = mul(d, 0.014);
         self.tube(
-            &[(base, 0.024, 0.006), (shoulder, 0.021, 0.005), (tip, 0.002, 0.002)],
+            &[
+                (add(sub(guard, mul(w, wing)), flare), 0.007, 0.007),
+                (sub(guard, mul(w, wing * 0.45)), 0.012, 0.010),
+                (guard, 0.014, 0.012),
+                (add(guard, mul(w, wing * 0.45)), 0.012, 0.010),
+                (add(add(guard, mul(w, wing)), flare), 0.007, 0.007),
+            ],
+            6,
+            d,
+            bind,
+            dark,
+        );
+        self.blob(guard, [0.017, 0.017, 0.017], bind, steel);
+        // Central fuller ridge along the spine of the greatsword.
+        let f0 = add(guard, mul(d, 0.025));
+        let f1 = add(guard, mul(d, blade * 0.72));
+        self.tube(&[(f0, 0.009, 0.008), (f1, 0.006, 0.006)], 4, w, bind, fuller);
+        // Broad straight double-edged Claymore blade (kept last so verts.last() is tip).
+        let base = add(guard, mul(d, 0.012));
+        let shoulder = add(guard, mul(d, blade * 0.87));
+        self.tube(
+            &[(base, 0.031, 0.007), (shoulder, 0.026, 0.0055), (tip, 0.002, 0.002)],
             4,
             w,
             bind,
@@ -389,8 +410,15 @@ pub fn build(look: &Look) -> WarriorMesh {
             bind,
             armor,
         );
-        // Knee cop in silver trim.
+        // Knee cop + boot top cuff in silver trim.
         b.blob([lx * 1.08, h::KNEE + 0.01, 0.022], [0.022, 0.026, 0.016], bind, trim);
+        b.tube(
+            &[([lx * 1.08, h::KNEE + 0.032, 0.007], 0.033 * wide, 0.036 * wide), ([lx * 1.08, h::KNEE + 0.044, 0.007], 0.034 * wide, 0.037 * wide)],
+            8,
+            z,
+            bind,
+            trim,
+        );
         // Foot.
         b.blob([lx * 1.12, 0.022, 0.028], [0.022 * wide, 0.022, 0.048], bind, armor);
     }
@@ -405,20 +433,40 @@ pub fn build(look: &Look) -> WarriorMesh {
     );
     let tau = std::f32::consts::TAU;
     if !look.kid {
-        // Tassets: dark plates flaring from the belt over the hips.
-        b.shell(
-            &[
-                ([0.0, h::WAIST + 0.005, 0.0], 0.060, 0.047, rigid(0)),
-                ([0.0, h::HIP - 0.035, -0.004], 0.080, 0.064, rigid(0)),
-            ],
-            0.0,
-            tau,
-            14,
-            0.006,
-            armor,
-            armor,
-        );
-        b.tube(&[([0.0, h::WAIST, 0.0], 0.058, 0.046), ([0.0, h::WAIST + 0.016, 0.0], 0.056, 0.044)], 12, z, rigid(0), trim);
+        // Segmented Claymore fauld / tasset plates flaring from the silver belt.
+        let plates = 8usize;
+        let gap = 0.09;
+        let step = tau / plates as f32;
+        for i in 0..plates {
+            let a0 = i as f32 * step + gap;
+            let a1 = (i + 1) as f32 * step - gap;
+            b.shell(
+                &[
+                    ([0.0, h::WAIST + 0.004, 0.0], 0.060, 0.047, rigid(0)),
+                    ([0.0, h::HIP - 0.042, -0.004], 0.084, 0.066, rigid(0)),
+                ],
+                a0,
+                a1,
+                2,
+                0.006,
+                armor,
+                armor,
+            );
+            // Silver trim hem at the bottom of each tasset plate.
+            b.shell(
+                &[
+                    ([0.0, h::HIP - 0.034, -0.003], 0.081, 0.064, rigid(0)),
+                    ([0.0, h::HIP - 0.046, -0.005], 0.085, 0.067, rigid(0)),
+                ],
+                a0,
+                a1,
+                2,
+                0.005,
+                trim,
+                trim,
+            );
+        }
+        b.tube(&[([0.0, h::WAIST, 0.0], 0.059, 0.047), ([0.0, h::WAIST + 0.018, 0.0], 0.057, 0.045)], 12, z, rigid(0), trim);
     } else {
         // Raki: a belted tunic skirt.
         b.shell(
@@ -450,36 +498,58 @@ pub fn build(look: &Look) -> WarriorMesh {
         suit,
     );
     if !look.kid {
-        // Breastplate band over the chest.
+        // Sculpted Claymore gorget & upper breastplate with silver emblem bar.
         b.shell(
             &[
-                ([0.0, h::SHOULDER + 0.005, 0.004], 0.078, 0.046, rigid(1)),
-                ([0.0, h::CHEST + 0.01, 0.012], 0.071, 0.052, rigid(1)),
+                ([0.0, h::SHOULDER + 0.012, 0.004], 0.080, 0.048, rigid(1)),
+                ([0.0, h::CHEST + 0.005, 0.013], 0.072, 0.054, rigid(1)),
             ],
-            0.25,
-            std::f32::consts::PI - 0.25,
-            8,
-            0.005,
+            0.20,
+            std::f32::consts::PI - 0.20,
+            10,
+            0.006,
             armor,
             armor,
+        );
+        // Silver gorget rim and vertical Claymore symbol on the chest.
+        b.tube(
+            &[([0.0, h::SHOULDER + 0.018, 0.006], 0.044, 0.036), ([0.0, h::NECK - 0.012, 0.004], 0.033, 0.031)],
+            10,
+            z,
+            rigid(1),
+            trim,
+        );
+        b.tube(
+            &[([0.0, h::CHEST + 0.005, 0.066], 0.005, 0.005), ([0.0, h::SHOULDER + 0.010, 0.052], 0.005, 0.005)],
+            4,
+            x,
+            rigid(1),
+            trim,
+        );
+        b.tube(
+            &[([-0.016, h::CHEST + 0.034, 0.061], 0.004, 0.004), ([0.016, h::CHEST + 0.034, 0.061], 0.004, 0.004)],
+            4,
+            z,
+            rigid(1),
+            trim,
         );
     }
     // Black high collar.
     b.tube(&[([0.0, h::NECK - 0.02, 0.0], 0.028, 0.027), ([0.0, h::NECK + 0.03, 0.002], 0.026, 0.025)], 8, z, rigid(1), collar);
 
-    // --- Cape (torso at the shoulders, hem on joint 7). ---
-    let cape_len = if look.kid { 0.42 } else { 0.70 };
-    let steps = 5;
+    // --- Flowing Claymore cape (torso at shoulders, hem billows on joint 7). ---
+    let cape_len = if look.kid { 0.42 } else { 0.74 };
+    let steps = 6;
     let mut rings = Vec::new();
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
-        let y = h::SHOULDER + 0.012 - t * cape_len;
-        let rx = (0.090 + 0.045 * t) * wide;
-        let rz = 0.046 + 0.045 * t;
-        let cz = -0.012 - 0.04 * t;
-        rings.push(([0.0, y, cz], rx, rz, Bind(1, 7, t.powf(1.3))));
+        let y = h::SHOULDER + 0.018 - t * cape_len;
+        let rx = (0.094 + 0.056 * t) * wide;
+        let rz = 0.048 + 0.054 * t;
+        let cz = -0.012 - 0.048 * t;
+        rings.push(([0.0, y, cz], rx, rz, Bind(1, 7, t.powf(1.25))));
     }
-    b.shell(&rings, std::f32::consts::PI + 0.12, tau - 0.12, 12, 0.006, cape_o, cape_i);
+    b.shell(&rings, std::f32::consts::PI + 0.08, tau - 0.08, 14, 0.006, cape_o, cape_i);
 
     // --- Arms (3 sword arm right, 4 off arm left). ---
     for (j, sx) in [(3u32, 1.0f32), (4, -1.0)] {
@@ -492,8 +562,11 @@ pub fn build(look: &Look) -> WarriorMesh {
             [sx * (SHOULDER_X + 0.026) * wide, h::SHOULDER - 0.265, 0.005]
         };
         b.tube(&[(sh, 0.026, 0.026), (el, 0.020, 0.020)], 7, z, bind, suit);
-        // Gauntlet from elbow to wrist, and the fist.
+        // Gauntlet from elbow to wrist with silver vambrace cuff, and the fist.
         b.tube(&[(el, 0.022, 0.022), (wr, 0.019, 0.019)], 7, z, bind, armor);
+        if !look.kid {
+            b.tube(&[(el, 0.025, 0.025), (add(el, [0.0, -0.016, 0.006]), 0.024, 0.024)], 7, z, bind, trim);
+        }
         b.blob(add(wr, [0.0, -0.018, 0.004]), [0.016, 0.02, 0.016], bind, armor);
         if look.pauldron > 0.0 {
             // Big rounded pauldron, two layered plates, silver lip.

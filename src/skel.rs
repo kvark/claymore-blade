@@ -131,13 +131,30 @@ pub fn slash_windup(u: f32) -> f32 {
     }
 }
 
-/// Strike from contact: snaps to full extension at 18% of the follow-through,
-/// then eases back to guard.
+/// Strike from contact: snaps to full extension at 16% of the follow-through,
+/// holds a brief weight-forward beat until 30%, then eases back to guard.
 pub fn strike_snap(su: f32) -> f32 {
-    if su < 0.18 {
-        crate::fx::ease_out(su / 0.18)
+    if su < 0.16 {
+        crate::fx::ease_out(su / 0.16)
+    } else if su < 0.30 {
+        1.0
     } else {
-        1.0 - crate::fx::ease_in_out((su - 0.18) / 0.82)
+        1.0 - crate::fx::ease_in_out((su - 0.30) / 0.70)
+    }
+}
+
+/// Recovery settle wave: peaks mid-recovery after the strike snap so the
+/// fighter visibly plants her lead foot and holds a low follow-through guard
+/// before rising back to idle.
+pub fn slash_recovery(su: f32) -> f32 {
+    if su <= 0.18 || su >= 1.0 {
+        return 0.0;
+    }
+    let r = (su - 0.18) / 0.82;
+    if r < 0.35 {
+        crate::fx::ease_out(r / 0.35)
+    } else {
+        1.0 - crate::fx::ease_in_out((r - 0.35) / 0.65)
     }
 }
 
@@ -187,9 +204,13 @@ fn apply_clip(
                 bones[i].z -= fwd_z * w * s * back;
             }
             bones[2].yaw -= w * WINDUP_TWIST * 0.5;
-            bones[0].y -= w * s * 0.035;
-            bones[5].x += fwd_x * w * s * 0.05;
-            bones[5].z += fwd_z * w * s * 0.05;
+            bones[0].y -= w * s * 0.055;
+            bones[4].y += w * s * 0.05;
+            bones[4].lean -= w * 0.35;
+            bones[5].x += fwd_x * w * s * 0.06;
+            bones[5].z += fwd_z * w * s * 0.06;
+            bones[6].x -= fwd_x * w * s * 0.05;
+            bones[6].z -= fwd_z * w * s * 0.05;
             // Strike phase re-times the old swing to start at contact.
             let su = ((u - SLASH_CONTACT_U) / (1.0 - SLASH_CONTACT_U)).max(0.0);
             if enemy {
@@ -255,6 +276,21 @@ fn apply_clip(
                 bones[4].x -= fwd_x * reach * 0.40;
                 bones[4].z -= fwd_z * reach * 0.40;
                 bones[2].yaw += k * 0.12;
+                // Distinct recovery pose: weight settled low over the planted
+                // lead leg, greatsword swept low across the left hip before
+                // rising back into guard.
+                let rec = if u < SLASH_CONTACT_U { 0.0 } else { slash_recovery(su) };
+                if rec > 0.0 {
+                    bones[0].y -= rec * s * 0.045;
+                    bones[1].lean += rec * 0.16;
+                    bones[1].yaw += rec * 0.28;
+                    bones[3].y -= rec * s * 0.07;
+                    bones[3].yaw += rec * 0.45;
+                    bones[3].lean += rec * 0.32;
+                    bones[4].y += rec * s * 0.04;
+                    bones[5].x += fwd_x * rec * s * 0.06;
+                    bones[5].z += fwd_z * rec * s * 0.06;
+                }
             }
         }
 
@@ -617,6 +653,35 @@ mod tests {
         assert!(bones.iter().all(|b| b.height > 0.0 && b.radius > 0.0));
         assert!(bones[2].y > bones[0].y, "head sits above hip");
         assert_eq!(fighter_vertices().len() % 3, 0);
+    }
+
+    #[test]
+    fn slash_has_distinct_anticipation_impact_and_recovery() {
+        assert_eq!(slash_recovery(0.0), 0.0);
+        assert!(slash_recovery(0.45) > 0.6, "recovery peaks after impact");
+        assert!(slash_recovery(0.99) < 0.05, "recovery settles back to guard");
+        let pose = |u: f32| {
+            pose_fighter(&PoseInput {
+                x: 0.0,
+                z: 0.0,
+                size: 1.0,
+                facing: 0,
+                cam_yaw: 0,
+                time: 0.0,
+                color: [1.0; 3],
+                side: Side::Player,
+                acting: true,
+                hurt: false,
+                trans: 0,
+                clip: FightClip::Slash,
+                clip_u: u,
+            })
+        };
+        let windup = pose(0.10);
+        let impact = pose(0.35);
+        let recovery = pose(0.65);
+        assert!(windup[3].x < impact[3].x, "anticipation pulls arm back before impact");
+        assert!(recovery[3].y < impact[3].y, "recovery lowers sword arm after impact");
     }
 
     #[test]
