@@ -1,6 +1,8 @@
 use super::*;
 use crate::skel::{archive_joint_palette, identity_palette, joint_palette, pose_fighter, PoseInput};
 
+pub(super) mod unit_overlay;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum UnitLayer {
     All,

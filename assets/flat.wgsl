@@ -58,6 +58,11 @@ fn fs_main(v: VSOut) -> @location(0) vec4<f32> {
         let rgb = (vec3<f32>(l) + (texel.rgb - vec3<f32>(l)) * v.tone.y) * v.tone.z;
         return vec4<f32>(rgb, texel.a) * v.tint;
     }
+    if (v.tone.y <= 0.0 && v.tone.z < -0.5) {
+        // Unlit glow: the texture supplies a soft mask, preserving the gold colour.
+        let a = clamp(texel.a * 1.35, 0.0, 1.0);
+        return vec4<f32>(v.tint.rgb, v.tint.a * a);
+    }
     if (v.tone.y <= 0.0) {
         return texel * v.tint;
     }

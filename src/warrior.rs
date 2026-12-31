@@ -15,6 +15,44 @@ use crate::skel::{pose_fighter, PoseInput, JOINTS};
 /// pos, normal, joints, weights, packed albedo (rgb + metal in alpha).
 pub type WarriorVertex = ([f32; 3], [f32; 3], u32, u32, u32);
 
+/// Left and right eye centers in model space, read from Clare's emissive eye vertices.
+pub const EYE_WIDTH: f32 = 0.014;
+pub const EYE_HEIGHT: f32 = h::HEAD + 0.004;
+pub const EYE_FORWARD: f32 = -0.045;
+pub const HEAD_CROWN: [f32; 3] = [0.008, h::HEAD + 0.064, 0.0];
+
+pub fn clare_eye_centers() -> [[f32; 3]; 2] {
+    static EYES: std::sync::OnceLock<[[f32; 3]; 2]> = std::sync::OnceLock::new();
+    *EYES.get_or_init(|| {
+        let mesh = build(&CLARE);
+        let mut sum = [[0.0f32; 3]; 2];
+        let mut count = [0usize; 2];
+        for &(pos, _, joints, _, color) in &mesh.verts {
+            let rgb = [0, 8, 16].map(|shift| ((color >> shift) & 0xFF) as f32 / 255.0);
+            let tag = (color >> 24) as f32 / 255.0;
+            if tag > EMISSIVE_THRESHOLD
+                && joints & 0xFF == 2
+                && rgb[0] > 0.80
+                && rgb[1] > 0.84
+                && rgb[2] > 0.90
+            {
+                let i = usize::from(pos[2] > 0.0);
+                for k in 0..3 {
+                    sum[i][k] += pos[k];
+                }
+                count[i] += 1;
+            }
+        }
+        [0, 1].map(|i| {
+            if count[i] > 0 {
+                sum[i].map(|v| v / count[i] as f32)
+            } else {
+                [EYE_FORWARD, EYE_HEIGHT, if i == 0 { -0.016 } else { 0.016 }]
+            }
+        })
+    })
+}
+
 /// Material tags in the alpha byte of a warrior vertex color.
 /// The shader loader injects these same values into hunt.wgsl.
 pub const MATTE_TAG: f32 = 0.0;
