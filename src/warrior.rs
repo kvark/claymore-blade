@@ -15,6 +15,31 @@ use crate::skel::{pose_fighter, PoseInput, JOINTS};
 /// pos, normal, joints, weights, packed albedo (rgb + metal in alpha).
 pub type WarriorVertex = ([f32; 3], [f32; 3], u32, u32, u32);
 
+/// Material tags in the alpha byte of a warrior vertex color.
+/// The shader loader injects these same values into hunt.wgsl.
+pub const MATTE_TAG: f32 = 0.0;
+/// Adult Claymore hair: lit, but kept pale in the night scene.
+pub const HAIR_TAG: f32 = 0.5;
+/// Armor, trim, blades and eyes: unlit on warriors.
+pub const EMISSIVE_TAG: f32 = 1.0;
+/// Above this value the shader treats a warrior vertex as emissive.
+pub const EMISSIVE_THRESHOLD: f32 = 0.97;
+
+/// WGSL declarations generated from the warrior material constants.
+pub fn material_tags_wgsl() -> String {
+    let tags = [
+        ("MATTE_TAG", MATTE_TAG),
+        ("HAIR_TAG", HAIR_TAG),
+        ("EMISSIVE_TAG", EMISSIVE_TAG),
+        ("EMISSIVE_THRESHOLD", EMISSIVE_THRESHOLD),
+    ];
+    let mut out = String::new();
+    for (name, value) in tags {
+        out.push_str(&format!("const {name}: f32 = {value:?};\n"));
+    }
+    out
+}
+
 /// Packed white albedo, not metal: every non-warrior mesh uses this.
 pub const PLAIN: u32 = 0x00FF_FFFF;
 
@@ -320,7 +345,7 @@ impl Builder {
         let guard = add(hilt, mul(d, grip));
         let tip = add(guard, mul(d, blade));
         let w = norm(cross(d, cross(flat, d)));
-        let fuller = pack([0.36, 0.39, 0.46], 1.0);
+        let fuller = pack([0.36, 0.39, 0.46], EMISSIVE_TAG);
         // Heavy silver-trimmed pommel + two-handed leather grip.
         let pommel = 0.015 * if hs > 1.0 { 1.65 } else { 1.0 };
         self.blob(hilt, [pommel, pommel, pommel], bind, steel);
@@ -386,21 +411,21 @@ pub const HIP_X: f32 = 0.038;
 pub fn build(look: &Look) -> WarriorMesh {
     let mut b = Builder { out: Vec::new() };
     let wide = if look.kid { 1.0 / 0.92 } else { 1.0 }; // a boy's frame is stockier per height
-    let suit = pack(look.suit, 0.0);
-    let armor = pack(look.armor, 1.0);
+    let suit = pack(look.suit, MATTE_TAG);
+    let armor = pack(look.armor, EMISSIVE_TAG);
     let trim = if look.kid {
-        pack([0.66, 0.68, 0.74], 1.0)
+        pack([0.66, 0.68, 0.74], EMISSIVE_TAG)
     } else {
-        pack([0.52, 0.55, 0.61], 1.0)
+        pack([0.52, 0.55, 0.61], EMISSIVE_TAG)
     };
-    let skin = pack([0.93, 0.85, 0.79], 0.0);
-    // Material 0.5 marks adult Claymore hair: lit, but kept pale in the night scene.
-    let hair = pack(look.hair_rgb, if look.kid { 0.0 } else { 0.5 });
-    let collar = pack([0.05, 0.05, 0.06], 0.0);
-    let cape_o = pack(look.cape_out, 0.0);
-    let cape_i = pack(look.cape_in, 0.0);
-    let steel = pack([0.70, 0.72, 0.78], 1.0);
-    let leather = pack([0.10, 0.08, 0.07], 0.0);
+    let skin = pack([0.93, 0.85, 0.79], MATTE_TAG);
+    // Adult Claymore hair stays pale in the night scene; Raki's hair is matte.
+    let hair = pack(look.hair_rgb, if look.kid { MATTE_TAG } else { HAIR_TAG });
+    let collar = pack([0.05, 0.05, 0.06], MATTE_TAG);
+    let cape_o = pack(look.cape_out, MATTE_TAG);
+    let cape_i = pack(look.cape_in, MATTE_TAG);
+    let steel = pack([0.70, 0.72, 0.78], EMISSIVE_TAG);
+    let leather = pack([0.10, 0.08, 0.07], MATTE_TAG);
     let x = [1.0, 0.0, 0.0];
     let z = [0.0, 0.0, 1.0];
 
@@ -410,7 +435,7 @@ pub fn build(look: &Look) -> WarriorMesh {
     let back_hilt = [0.112, 1.025, -0.170];
     let back_dir = norm([-0.34, -0.94, 0.0]);
     // A warmer, lighter grip reads against the dark cloak.
-    let back_grip = pack([0.30, 0.21, 0.13], 1.0);
+    let back_grip = pack([0.30, 0.21, 0.13], EMISSIVE_TAG);
     b.sword_scaled(
         back_hilt,
         back_dir,
@@ -659,7 +684,7 @@ pub fn build(look: &Look) -> WarriorMesh {
     b.blob([0.0, h::HEAD - 0.005, 0.006], [0.040, 0.054, 0.046], hb, skin);
     // Silver eyes: two tiny cold-white dots, visible only up close.
     for sx in [1.0f32, -1.0] {
-        b.blob([sx * 0.016, h::HEAD + 0.004, 0.045], [0.007, 0.004, 0.004], hb, pack([0.86, 0.90, 0.98], 1.0));
+        b.blob([sx * 0.016, h::HEAD + 0.004, 0.045], [0.007, 0.004, 0.004], hb, pack([0.86, 0.90, 0.98], EMISSIVE_TAG));
     }
     // Cap over crown and back of the head, and the fringe.
     b.blob([0.0, h::HEAD + 0.012, -0.008], [0.050, 0.052, 0.054], hb, hair);

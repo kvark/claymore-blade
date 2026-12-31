@@ -56,6 +56,16 @@ pub fn decode_rgba(rel: &str, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Strin
 }
 
 pub fn shader_source(name: &str) -> String {
+    let source = load_shader_source(name);
+    if name == "hunt.wgsl" {
+        // Plain module-scope constants work on both native and WebGL2.
+        format!("{}{}", crate::warrior::material_tags_wgsl(), source)
+    } else {
+        source
+    }
+}
+
+fn load_shader_source(name: &str) -> String {
     #[cfg(target_arch = "wasm32")]
     {
         match name {
@@ -72,5 +82,49 @@ pub fn shader_source(name: &str) -> String {
             "flat.wgsl" => include_str!("../assets/flat.wgsl").into(),
             other => panic!("unknown shader {other}"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hunt_shader_uses_shared_warrior_material_tags() {
+        use crate::warrior::*;
+        let source = super::shader_source("hunt.wgsl");
+        for (name, value) in [
+            ("MATTE_TAG", MATTE_TAG),
+            ("HAIR_TAG", HAIR_TAG),
+            ("EMISSIVE_TAG", EMISSIVE_TAG),
+            ("EMISSIVE_THRESHOLD", EMISSIVE_THRESHOLD),
+        ] {
+            let decl = format!("const {name}: f32 = {value:?};");
+            assert_eq!(source.matches(&decl).count(), 1, "{decl}");
+        }
+        assert!(source.contains("abs(vc.w - HAIR_TAG) < 0.01"));
+        assert!(!super::shader_source("flat.wgsl").contains("HAIR_TAG"));
+
+        let mesh = build(&CLARE);
+        let alphas: std::collections::BTreeSet<u32> = mesh.verts.iter().map(|v| v.4 >> 24).collect();
+        let expected: std::collections::BTreeSet<u32> = [MATTE_TAG, HAIR_TAG, EMISSIVE_TAG]
+            .iter()
+            .map(|tag| (tag * 255.0 + 0.5) as u32)
+            .collect();
+        assert_eq!(alphas, expected);
+        let decoded = (HAIR_TAG * 255.0 + 0.5) as u32;
+        assert!((decoded as f32 / 255.0 - HAIR_TAG).abs() < 0.01);
+
+        let mut others = Vec::new();
+        for id in ["yoma", "yoma_stretch", crate::yoma::SKITTER_MESH] {
+            others.push((id, crate::yoma::build(&crate::yoma::look_for_mesh(id))));
+        }
+        others.push(("ophelia", crate::boss::build_ophelia()));
+        others.push(("worm", crate::boss::build_worm()));
+        for (id, mesh) in others {
+            assert!(
+                mesh.verts.iter().all(|v| ((v.4 >> 24) as f32 / 255.0 - HAIR_TAG).abs() >= 0.01),
+                "{id} uses the hair material tag"
+            );
+        }
+        assert_eq!(PLAIN >> 24, 0);
     }
 }
