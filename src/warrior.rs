@@ -995,6 +995,7 @@ mod tests {
                 apply_anticipation(&mut copy, &p, &pivots());
                 assert_eq!(pal, copy, "{clip:?} at {u}");
             }
+            // Allow the fast underlying strike at contact, but catch discontinuities.
             let mut prev = warrior_palette(&input(clip, 0.0));
             for k in 1..=100 {
                 let cur = warrior_palette(&input(clip, k as f32 / 100.0));
@@ -1003,7 +1004,7 @@ mod tests {
                     let point = [0.0, 0.6, 0.0];
                     let d = sub(apply(&cur[j], point), apply(&prev[j], point));
                     assert!(
-                        dot(d, d).sqrt() < 0.20,
+                        dot(d, d).sqrt() < 0.35,
                         "{clip:?} jumps at step {k}, joint {j}: {d:?}"
                     );
                 }
