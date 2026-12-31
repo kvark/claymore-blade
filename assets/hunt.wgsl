@@ -128,6 +128,11 @@ const YOMA_RIM_LIGHT_FLOOR: f32 = 0.25;
 const WARRIOR_LAMP: f32 = 0.12;
 const TOON_LEVELS: vec3<f32> = vec3<f32>(0.20, 0.58, 1.0);
 
+fn joints_head(raw: u32) -> bool {
+    let j = unpack_joints(raw);
+    return j.x == 2u;
+}
+
 fn unpack_joints(raw: u32) -> vec4<u32> {
     return (vec4<u32>(raw) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(0xFFu);
 }
@@ -262,6 +267,13 @@ fn vs_main(v: Vertex) -> VSOut {
     let emissive = warrior && vc.w > 0.97;
     lit += vec3<f32>(0.78, 0.84, 0.95) * (glint * 0.9 * vc.w) * select(1.0, 0.0, emissive);
     lit = select(lit, vc.xyz * 1.35 + vec3<f32>(0.08), emissive);
+    // Yoki release: pose.w in (-1.5, 0) is the release strength, stored negative
+    // so it does not mark a corpse (pose.w <= -1.5) or add body glow.
+    let yoki = select(0.0, clamp(-locals.pose.w, 0.0, 1.0), warrior && locals.pose.w < -0.001 && locals.pose.w > -1.5);
+    let eye = emissive && joints_head(v.joints) && vc.x > 0.80 && vc.y > 0.84 && vc.z > 0.90;
+    if (eye && yoki > 0.001) {
+        lit = mix(lit, vec3<f32>(1.0, 0.78, 0.22), yoki);
+    }
     // Silhouette rim: the iso camera looks down -(1, 1, 1), so normals
     // perpendicular to that axis sit on the outline. Per-vertex like the rest
     // of the lighting (plain math, fine for GLSL ES 3.0 / WebGL2).
@@ -473,6 +485,12 @@ fn surface(v: VSOut) -> vec4<f32> {
     let edge = 1.0 - abs(dot(normalize(v.normal), VIEW));
     let fw_edge = fwidth(edge);
     if (abs(kind - MAT_INK) < 0.5) {
+        // Gold-amber aura hull: mat.w < 0.5 marks the yoki aura, drawn behind the ink contour.
+        if (v.mat.w < 0.5) {
+            let flick = 0.78 + 0.22 * sin(v.rel.w * 15.0);
+            let a = clamp(v.rim.w, 0.0, 1.0);
+            return vec4<f32>(vec3<f32>(0.90, 0.62, 0.18) * flick * (0.15 + 0.85 * a) * min(a * 4.0, 1.0), 1.0);
+        }
         return vec4<f32>(INK, 1.0);
     }
     if (kind > MAT_WEATHER - 0.5) {

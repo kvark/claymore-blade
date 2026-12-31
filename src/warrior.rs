@@ -708,7 +708,164 @@ pub fn warrior_palette(p: &PoseInput) -> [[f32; 12]; JOINTS] {
         body[2] * 0.45 + 0.012 * (t * 1.3).cos(),
     ];
     out[7] = joint(piv[7], hem, dyaw(1) * 0.3, 0.0);
+    if p.side == crate::combat::Side::Player {
+        apply_anticipation(&mut out, p, &piv);
+    }
     out
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Anticipation weight: rises, holds, then releases into the strike.
+fn antic_weight(u: f32, rise: f32, hold: f32, release: f32) -> f32 {
+    if u <= 0.0 {
+        return 0.0;
+    }
+    if u < rise {
+        return ease(u / rise);
+    }
+    if u < hold {
+        return 1.0;
+    }
+    if u < release {
+        return 1.0 - ease((u - hold) / (release - hold).max(1e-4));
+    }
+    0.0
+}
+
+fn mul_joint(a: &[f32; 12], b: &[f32; 12]) -> [f32; 12] {
+    let mut o = [0.0; 12];
+    for r in 0..3 {
+        for c in 0..3 {
+            o[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c];
+        }
+        o[r * 4 + 3] = a[r * 4] * b[3] + a[r * 4 + 1] * b[7] + a[r * 4 + 2] * b[11] + a[r * 4 + 3];
+    }
+    o
+}
+
+/// Extra anticipation on the shared fight-clip pose, player warriors only.
+/// Model space: forward is -X, right is -Z, up is +Y.
+fn apply_anticipation(out: &mut [[f32; 12]; JOINTS], p: &PoseInput, piv: &[V3; JOINTS]) {
+    let u = p.clip_u.clamp(0.0, 1.0);
+    match p.clip {
+        FightClip::Slash => {
+            // Big two-handed wind-up: claymore high behind the shoulder, weight back.
+            let c = crate::skel::SLASH_CONTACT_U;
+            let w = antic_weight(u, c * 0.65, c, c + 0.16);
+            if w <= 0.001 {
+                return;
+            }
+            // Weight back, torso leaning away from the target.
+            let back = joint(piv[0], [w * 0.13, -w * 0.03, 0.0], 0.0, 0.0);
+            for i in 0..JOINTS {
+                out[i] = mul_joint(&back, &out[i]);
+            }
+            // Keep the claymore high, but tip it back behind the shoulder and
+            // bring the off hand up onto the hilt.
+            let arm = joint(
+                piv[3],
+                [w * 0.06, w * 0.08, -w * 0.03],
+                -w * 0.55,
+                -w * 0.35,
+            );
+            out[3] = mul_joint(&arm, &out[3]);
+            let off = joint(piv[4], [w * 0.05, w * 0.16, w * 0.02], w * 0.15, -w * 1.35);
+            out[4] = mul_joint(&off, &out[4]);
+            let torso = joint(piv[1], [w * 0.04, 0.0, 0.0], -w * 0.35, -w * 0.42);
+            out[1] = mul_joint(&torso, &out[1]);
+            out[2] = mul_joint(
+                &joint(piv[2], [w * 0.02, 0.0, 0.0], -w * 0.2, -w * 0.16),
+                &out[2],
+            );
+        }
+        FightClip::Flash => {
+            // Low crouch, blade drawn back at the hip, then release into the strike.
+            let w = antic_weight(u, 0.06, 0.20, 0.40);
+            if w <= 0.001 {
+                return;
+            }
+            let drop = joint(piv[0], [w * 0.02, -w * 0.10, 0.0], 0.0, 0.0);
+            for i in 0..JOINTS {
+                out[i] = mul_joint(&drop, &out[i]);
+            }
+            out[1] = mul_joint(
+                &joint(piv[1], [w * 0.015, -w * 0.02, 0.0], -w * 0.55, w * 0.28),
+                &out[1],
+            );
+            out[2] = mul_joint(
+                &joint(piv[2], [0.0, -w * 0.015, 0.0], -w * 0.25, w * 0.12),
+                &out[2],
+            );
+            out[3] = mul_joint(
+                &joint(piv[3], [w * 0.06, -w * 0.08, -w * 0.05], -w * 0.9, w * 0.55),
+                &out[3],
+            );
+            out[4] = mul_joint(
+                &joint(piv[4], [w * 0.01, -w * 0.03, w * 0.02], w * 0.35, w * 0.25),
+                &out[4],
+            );
+            out[5] = mul_joint(
+                &joint(piv[5], [-w * 0.03, -w * 0.02, -w * 0.025], 0.0, w * 0.15),
+                &out[5],
+            );
+            out[6] = mul_joint(
+                &joint(piv[6], [w * 0.035, -w * 0.02, w * 0.025], 0.0, -w * 0.12),
+                &out[6],
+            );
+        }
+        FightClip::Guard => {
+            // Blade vertical across the body, feet planted, a small brace.
+            let w = if u < 0.16 {
+                ease(u / 0.16)
+            } else if u < 0.78 {
+                1.0
+            } else {
+                1.0 - ease((u - 0.78) / 0.22)
+            };
+            if w <= 0.001 {
+                return;
+            }
+            let brace = if u < 0.22 {
+                ease(u / 0.22)
+            } else {
+                1.0 - 0.35 * ease(((u - 0.22) / 0.25).min(1.0))
+            };
+            let sink = joint(piv[0], [0.0, -w * 0.018 * brace, 0.0], 0.0, 0.0);
+            for i in 0..JOINTS {
+                out[i] = mul_joint(&sink, &out[i]);
+            }
+            // Lower the vertical blade so it stands in front of the chest, across the body.
+            out[3] = mul_joint(
+                &joint(
+                    piv[3],
+                    [-w * 0.22, -w * 0.38, w * 0.02],
+                    -w * 0.05,
+                    -w * 1.25,
+                ),
+                &out[3],
+            );
+            out[4] = mul_joint(
+                &joint(
+                    piv[4],
+                    [-w * 0.10, -w * 0.06, -w * 0.02],
+                    w * 0.20,
+                    -w * 0.45,
+                ),
+                &out[4],
+            );
+            out[1] = mul_joint(
+                &joint(piv[1], [0.0, 0.0, 0.0], w * 0.08, -w * 0.04),
+                &out[1],
+            );
+            out[5] = mul_joint(&joint(piv[5], [0.0, 0.0, -w * 0.012], 0.0, 0.0), &out[5]);
+            out[6] = mul_joint(&joint(piv[6], [0.0, 0.0, w * 0.012], 0.0, 0.0), &out[6]);
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -800,5 +957,65 @@ mod tests {
         let pal = warrior_palette(&input(FightClip::Slash, 0.2));
         let q = apply(&pal[3], tip);
         assert!(q[1] > tip[1] + 0.1, "tip rises: {tip:?} -> {q:?}");
+    }
+
+    #[test]
+    fn anticipation_is_distinct_smooth_and_deterministic() {
+        let m = build(&CLARE);
+        let tip = m.verts.last().unwrap().0;
+        let clips = [FightClip::Slash, FightClip::Flash, FightClip::Guard];
+        let peaks = [0.20, 0.16, 0.20];
+        let tips: Vec<V3> = clips
+            .iter()
+            .zip(peaks)
+            .map(|(&clip, u)| {
+                let p = input(clip, u);
+                let a = warrior_palette(&p);
+                assert_eq!(a, warrior_palette(&p), "deterministic {clip:?}");
+                apply(&a[3], tip)
+            })
+            .collect();
+        for a in 0..3 {
+            for b in a + 1..3 {
+                let d = sub(tips[a], tips[b]);
+                assert!(
+                    dot(d, d) > 0.01,
+                    "{:?} and {:?} differ: {tips:?}",
+                    clips[a],
+                    clips[b]
+                );
+            }
+        }
+        for clip in clips {
+            // At the start and end of the clip the underlying pose is unchanged.
+            for u in [0.0, 1.0] {
+                let p = input(clip, u);
+                let pal = warrior_palette(&p);
+                let mut copy = pal;
+                apply_anticipation(&mut copy, &p, &pivots());
+                assert_eq!(pal, copy, "{clip:?} at {u}");
+            }
+            // Allow the fast underlying strike at contact, but catch discontinuities.
+            let mut prev = warrior_palette(&input(clip, 0.0));
+            for k in 1..=100 {
+                let cur = warrior_palette(&input(clip, k as f32 / 100.0));
+                for j in 0..JOINTS {
+                    assert!(cur[j].iter().all(|v| v.is_finite()), "{clip:?} joint {j}");
+                    let point = [0.0, 0.6, 0.0];
+                    let d = sub(apply(&cur[j], point), apply(&prev[j], point));
+                    assert!(
+                        dot(d, d).sqrt() < 0.35,
+                        "{clip:?} jumps at step {k}, joint {j}: {d:?}"
+                    );
+                }
+                prev = cur;
+            }
+        }
+        for u in [0.0, 0.2, 0.5, 1.0] {
+            let mut a = warrior_palette(&input(FightClip::Hurt, u));
+            let before = a;
+            apply_anticipation(&mut a, &input(FightClip::Hurt, u), &pivots());
+            assert_eq!(a, before);
+        }
     }
 }
