@@ -274,6 +274,11 @@ fn vs_main(v: Vertex) -> VSOut {
     if (eye && yoki > 0.001) {
         lit = mix(lit, vec3<f32>(1.0, 0.78, 0.22), yoki);
     }
+    // Pale Claymore hair: preserve some shading without letting the night
+    // lighting merge it with the silver-steel armor.
+    if (warrior && abs(vc.w - 0.5) < 0.01) {
+        lit = albedo * (0.80 + 0.18 * sun);
+    }
     // Silhouette rim: the iso camera looks down -(1, 1, 1), so normals
     // perpendicular to that axis sit on the outline. Per-vertex like the rest
     // of the lighting (plain math, fine for GLSL ES 3.0 / WebGL2).
