@@ -161,11 +161,16 @@ fn vs_main(v: Vertex) -> VSOut {
     var lp = apply_affine(skin, v.pos);
     let c = locals.pose.x;
     let s = locals.pose.y;
-    // Dying yoma (render-only): pose.w <= -2 marks a corpse and pose.z is the
-    // half-separation of a split along the cut. Body space x (left/right) is
-    // stored as -z, so the halves slide apart sideways and topple outward.
+    // Dying enemy (render-only): pose.w <= -2 marks a corpse.
+    //   pose.w in [-3, -2]: whole body (boss collapse, or a yoma still staggering)
+    //   pose.w in [-5, -4]: yoma half on the + side of the cut plane
+    //   pose.w in [-7, -6]: yoma half on the - side of the cut plane
+    // Split halves: pose.z = apart 0..1, mat.w = attacker forward angle + 8 * fall.
     let dying = locals.pose.w <= -1.5;
-    if (dying && locals.pose.z > 0.0) {
+    let half = dying && locals.pose.w <= -3.5;
+    let side = select(-1.0, 1.0, locals.pose.w > -5.5);
+    var cut_d = 1.0;
+    if (dying && !half && locals.pose.z > 0.0) {
         // Collapse: the whole body tips backward about its feet.
         // Stored x is -forward, so forward is -lp.x.
         let ang = locals.pose.z * 1.45;
@@ -180,6 +185,45 @@ fn vs_main(v: Vertex) -> VSOut {
     let rz = lp.x * s + lp.z * c;
     let lean = select(locals.pose.z, 0.0, dying);
     lp = vec3<f32>(rx, lp.y + lean * rx, rz);
+    if (half) {
+        // Yawed world axes: lp = (x, y, z).
+        let packed = locals.mat.w;
+        let fall = clamp(floor(packed / 8.0) / 4.0, 0.0, 1.0);
+        let aang = packed - floor(packed / 8.0) * 8.0;
+        let apart = clamp(locals.pose.z, 0.0, 1.0);
+        let fwd = vec3<f32>(sin(aang), 0.0, cos(aang));
+        let right = vec3<f32>(cos(aang), 0.0, -sin(aang));
+        // Trail tangent of the final swing at mid-sweep, in the attacker's frame.
+        let tang = normalize(fwd * 0.253 + right * 4.304 - vec3<f32>(0.0, 0.8075, 0.0));
+        let n = normalize(cross(tang, fwd));
+        let hgt = max(locals.color.w, 0.001);
+        let wid = max(locals.world.w, 0.001);
+        let scale = vec3<f32>(wid, hgt, wid);
+        let ctr = vec3<f32>(0.0, 0.46 * hgt, 0.0);
+        // Side from the posed position before the fall, so the seam stays put.
+        cut_d = dot(lp * scale - ctr, n) * side;
+        // Fall: both halves tip backward about the feet (victim's own back).
+        if (fall > 0.0) {
+            let bx = -c;
+            let bz = -s;
+            let f = lp.x * bx + lp.z * bz;
+            let fa = fall * 1.45;
+            let cf = cos(fa);
+            let sf = sin(fa);
+            let f2 = f * cf - lp.y * sf;
+            let y2 = f * sf + lp.y * cf;
+            let df = f2 - f;
+            lp = vec3<f32>(lp.x + bx * df, max(y2, 0.0) - fall * 0.04, lp.z + bz * df);
+        }
+        // Slide apart along the plane normal and tilt outward about the trail.
+        let wp = lp * scale + n * side * apart * 0.28 * hgt;
+        let rel = wp - ctr;
+        let ta = side * apart * 0.42;
+        let ct = cos(ta);
+        let st = sin(ta);
+        let rot = rel * ct + cross(tang, rel) * st + tang * dot(tang, rel) * (1.0 - ct);
+        lp = (ctr + rot) / scale;
+    }
     var n0 = linear * v.normal;
     n0 = vec3<f32>(n0.x * c - n0.z * s, n0.y, n0.x * s + n0.z * c);
     let p = vec3<f32>(
@@ -254,7 +298,15 @@ fn vs_main(v: Vertex) -> VSOut {
     o.normal = n;
     o.mat = locals.mat;
     // Corpse dissolve amount 0..1 rides in local.w (0 for everything else).
-    o.local = vec4<f32>(v.pos, select(0.0, clamp(-locals.pose.w - 2.0, 0.0, 1.0), dying));
+    var dissolve = clamp(-locals.pose.w - 2.0, 0.0, 1.0);
+    if (dying && locals.pose.w <= -5.5) {
+        dissolve = clamp(-locals.pose.w - 6.0, 0.0, 1.0);
+    } else if (half) {
+        dissolve = clamp(-locals.pose.w - 4.0, 0.0, 1.0);
+    }
+    // Split halves carry their signed distance to the cut plane in local.x
+    // (>= 0 keeps the fragment); other draws keep the raw mesh position.
+    o.local = vec4<f32>(select(v.pos.x, cut_d * 0.02 + 100.0 * select(0.0, 1.0, half), half), v.pos.y, v.pos.z, select(0.0, dissolve, dying));
     o.rim = rim;
     o.torch = vec4<f32>((p.xz - globals.torch.xy) / max(globals.torch.z, 0.001), globals.torch.w, globals.screen.w);
     o.ndc = vec2<f32>(ndc_x, ndc_y);
@@ -900,6 +952,16 @@ fn c4_light(c: vec3<f32>, v: VSOut, fighter: bool) -> vec3<f32> {
 @fragment
 fn fs_main(v: VSOut) -> @location(0) vec4<f32> {
     var c = surface(v);
+    if (v.local.x >= 50.0) {
+        // Split half: drop the far side of the cut plane; the seam face is
+        // dark red flesh.
+        let d = (v.local.x - 100.0) / 0.02;
+        if (d < 0.0) {
+            discard;
+        }
+        let seam = 1.0 - smoothstep(0.0, 0.08, d);
+        c = vec4<f32>(mix(c.xyz, vec3<f32>(0.30, 0.025, 0.03), seam * 0.9), c.w);
+    }
     if (v.local.w > 0.0) {
         // Ink dissolve: dithered breakup creeping up from the ground, the
         // dissolving edge darkening to ink.
