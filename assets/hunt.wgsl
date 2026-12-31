@@ -214,7 +214,10 @@ fn vs_main(v: Vertex) -> VSOut {
     lit += albedo * max(locals.pose.w, 0.0);
     // Plate and blade: a cold, tight sun glint (metal in vc.w).
     let glint = pow(max(dot(reflect(-sun_dir, n), VIEW), 0.0), 10.0);
-    lit += vec3<f32>(0.78, 0.84, 0.95) * (glint * 0.9 * vc.w);
+    // metal 1.0 marks a yoma accent (eyes, horn tips, crest, spines): unlit.
+    let emissive = warrior && vc.w > 0.97;
+    lit += vec3<f32>(0.78, 0.84, 0.95) * (glint * 0.9 * vc.w) * select(1.0, 0.0, emissive);
+    lit = select(lit, vc.xyz * 1.35 + vec3<f32>(0.08), emissive);
     // Silhouette rim: the iso camera looks down -(1, 1, 1), so normals
     // perpendicular to that axis sit on the outline. Per-vertex like the rest
     // of the lighting (plain math, fine for GLSL ES 3.0 / WebGL2).
@@ -243,7 +246,9 @@ fn vs_main(v: Vertex) -> VSOut {
         o.clip = o.clip + vec4<f32>(push * 2.0 / max(globals.screen.xy, vec2<f32>(1.0)), locals.mat.z, 0.0);
     }
     // w: albedo luminance, so the fragment stage can recover the light factor.
-    o.color = vec4<f32>(lit, dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    // Negative w flags an emissive accent for the fragment stage.
+    let alb_l = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    o.color = vec4<f32>(lit, select(alb_l, -1.0 - alb_l, emissive));
     let inv = 1.0 / max(locals.mat.w, 0.0001);
     o.rel = vec4<f32>((p - globals.depth_origin_scale.xyz) * inv, globals.screen.z);
     o.normal = n;
@@ -427,7 +432,7 @@ fn surface(v: VSOut) -> vec4<f32> {
         let e0 = select(0.5, YOMA_RIM_EDGE, v.mat.y > 0.5);
         let band = smoothstep(e0, e0 + max(fw_edge, 0.04), edge) * max(v.rim.w, 0.0);
         // Cel bands (yoma): step the per-vertex light factor into 3 levels.
-        let shade = dot(v.color.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(v.color.w, 0.001);
+        let shade = dot(v.color.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(abs(v.color.w), 0.001);
         let t1 = smoothstep(TOON_LO - TOON_SOFT, TOON_LO + TOON_SOFT, shade);
         let t2 = smoothstep(TOON_HI - TOON_SOFT, TOON_HI + TOON_SOFT, shade);
         let toon = mix(mix(TOON_LEVELS.x, TOON_LEVELS.y, t1), TOON_LEVELS.z, t2);
@@ -442,6 +447,10 @@ fn surface(v: VSOut) -> vec4<f32> {
         // cold-white silver edge.
         let keep = clamp(v.mat.z, 0.0, 1.0);
         c = mix(c, mix(mix(steel, c, keep), SILVER, min(band, 1.0)), silver);
+        if (v.color.w < 0.0) {
+            // Emissive yoma accent: unlit and bright, so it survives fog and night.
+            c = min(v.color.xyz, vec3<f32>(1.0));
+        }
         return vec4<f32>(c, 1.0);
     }
     let uv = v.rel.xz + vec2<f32>(v.mat.y * 7.3, v.mat.y * 3.1);
@@ -908,6 +917,9 @@ fn fs_main(v: VSOut) -> @location(0) vec4<f32> {
         // Backdrop: the vignette only; the torch pool lights the board.
         let r = length(v.ndc * vec2<f32>(0.9, 1.0) - vec2<f32>(0.0, 0.1));
         return vec4<f32>(c.xyz * (1.0 - VIG_STRENGTH * 0.7 * smoothstep(VIG_IN, VIG_OUT, r)), 1.0);
+    }
+    if (v.mat.x < 0.5 && v.color.w < 0.0) {
+        return c;
     }
     return vec4<f32>(c4_light(c.xyz, v, v.mat.x < 0.5), 1.0);
 }
