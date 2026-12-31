@@ -377,10 +377,29 @@ pub fn build(look: &Look) -> WarriorMesh {
     let x = [1.0, 0.0, 0.0];
     let z = [0.0, 0.0, 1.0];
 
-    // --- Back sword (torso joint), hilt over the right shoulder. ---
-    let back_hilt = [0.085, 1.005, -0.075];
-    let back_dir = norm([-0.17, -1.0, -0.02]);
-    b.sword(back_hilt, back_dir, z, look.blade, rigid(1), steel, leather);
+    // --- Back sword (torso joint): diagonal across the back, cross hilt
+    // rising over the right shoulder. Sits outside the cloak. ---
+    let back_hilt = [0.128, 1.005, -0.170];
+    let back_dir = norm([-0.34, -0.94, 0.0]);
+    b.sword(back_hilt, back_dir, x, look.blade, rigid(1), steel, leather);
+    // Wider cross-guard so the hilt reads as a cross over the shoulder.
+    {
+        let d = back_dir;
+        let guard = add(back_hilt, mul(d, 0.105));
+        let w = norm(cross(d, cross(x, d)));
+        let wing = 0.100;
+        b.tube(
+            &[
+                (sub(guard, mul(w, wing)), 0.008, 0.008),
+                (guard, 0.012, 0.012),
+                (add(guard, mul(w, wing)), 0.008, 0.008),
+            ],
+            5,
+            d,
+            rigid(1),
+            steel,
+        );
+    }
     let back_count = b.out.len() as u32;
 
     // --- Legs (5 right, 6 left): long and slim, dark plated greaves + boots. ---
@@ -425,7 +444,7 @@ pub fn build(look: &Look) -> WarriorMesh {
 
     // --- Hips + plated skirt (hip joint). ---
     b.tube(
-        &[([0.0, h::HIP - 0.035, 0.0], 0.062 * wide, 0.048 * wide), ([0.0, h::WAIST, 0.0], 0.052 * wide, 0.040 * wide)],
+        &[([0.0, h::HIP - 0.035, 0.0], 0.054 * wide, 0.042 * wide), ([0.0, h::WAIST, 0.0], 0.042 * wide, 0.034 * wide)],
         10,
         z,
         rigid(0),
@@ -486,11 +505,11 @@ pub fn build(look: &Look) -> WarriorMesh {
     // --- Torso (joint 1): narrow waist, chest, shoulders; white bodysuit. ---
     b.tube(
         &[
-            ([0.0, h::WAIST - 0.01, 0.0], 0.050 * wide, 0.040 * wide),
-            ([0.0, h::CHEST - 0.05, 0.004], 0.058 * wide, 0.044 * wide),
-            ([0.0, h::CHEST, 0.010], 0.068 * wide, 0.050 * wide),
-            ([0.0, h::SHOULDER + 0.01, 0.0], 0.082 * wide, 0.042 * wide),
-            ([0.0, h::NECK - 0.015, 0.0], 0.030, 0.028),
+            ([0.0, h::WAIST - 0.01, 0.0], 0.040 * wide, 0.032 * wide),
+            ([0.0, h::CHEST - 0.05, 0.004], 0.048 * wide, 0.036 * wide),
+            ([0.0, h::CHEST, 0.010], 0.060 * wide, 0.044 * wide),
+            ([0.0, h::SHOULDER + 0.01, 0.0], 0.074 * wide, 0.038 * wide),
+            ([0.0, h::NECK - 0.015, 0.0], 0.028, 0.026),
         ],
         12,
         z,
@@ -537,19 +556,32 @@ pub fn build(look: &Look) -> WarriorMesh {
     // Black high collar.
     b.tube(&[([0.0, h::NECK - 0.02, 0.0], 0.028, 0.027), ([0.0, h::NECK + 0.03, 0.002], 0.026, 0.025)], 8, z, rigid(1), collar);
 
-    // --- Flowing Claymore cape (torso at shoulders, hem billows on joint 7). ---
+    // --- Claymore cloak (torso at shoulders, hem billows on joint 7).
+    // The upper cloak stays joined; below the hips it splits into two panels
+    // so the legs and boots show through the back slit. ---
     let cape_len = if look.kid { 0.42 } else { 0.74 };
-    let steps = 6;
-    let mut rings = Vec::new();
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
+    let ring_at = |t: f32| {
         let y = h::SHOULDER + 0.018 - t * cape_len;
-        let rx = (0.094 + 0.056 * t) * wide;
-        let rz = 0.048 + 0.054 * t;
-        let cz = -0.012 - 0.048 * t;
-        rings.push(([0.0, y, cz], rx, rz, Bind(1, 7, t.powf(1.25))));
+        let rx = (0.090 + 0.028 * t) * wide;
+        let rz = 0.046 + 0.028 * t;
+        let cz = -0.012 - 0.036 * t;
+        ([0.0, y, cz], rx, rz, Bind(1, 7, t.powf(1.25)))
+    };
+    let pi = std::f32::consts::PI;
+    if look.kid {
+        let rings: Vec<_> = (0..=4).map(|i| ring_at(i as f32 / 4.0)).collect();
+        b.shell(&rings, pi + 0.08, tau - 0.08, 12, 0.006, cape_o, cape_i);
+    } else {
+        let upper: Vec<_> = (0..=3).map(|i| ring_at(i as f32 / 3.0 * 0.40)).collect();
+        b.shell(&upper, pi + 0.10, tau - 0.10, 12, 0.006, cape_o, cape_i);
+        let lower: Vec<_> = (0..=4).map(|i| ring_at(0.40 + i as f32 / 4.0 * 0.60)).collect();
+        // Gap sits toward the camera-facing back so the legs and boots read
+        // through the slit at the default board view.
+        let slit = 0.62;
+        let gap = pi + pi * 0.5 + 0.72;
+        b.shell(&lower, pi + 0.02, gap - slit, 5, 0.006, cape_o, cape_i);
+        b.shell(&lower, gap + slit, tau - 0.02, 5, 0.006, cape_o, cape_i);
     }
-    b.shell(&rings, std::f32::consts::PI + 0.08, tau - 0.08, 14, 0.006, cape_o, cape_i);
 
     // --- Arms (3 sword arm right, 4 off arm left). ---
     for (j, sx) in [(3u32, 1.0f32), (4, -1.0)] {
@@ -569,12 +601,15 @@ pub fn build(look: &Look) -> WarriorMesh {
         }
         b.blob(add(wr, [0.0, -0.018, 0.004]), [0.016, 0.02, 0.016], bind, armor);
         if look.pauldron > 0.0 {
-            // Big rounded pauldron, two layered plates, silver lip.
+            // Distinct shoulder plates: a cap that stands off the torso, a
+            // lower lame, and a silver lip so the pauldrons read at board zoom.
             let p = look.pauldron;
-            let c = [sx * (SHOULDER_X + 0.012), h::SHOULDER + 0.012, -0.004];
-            b.blob(c, [0.050 * p, 0.034 * p, 0.050 * p], bind, armor);
-            b.blob(add(c, [sx * 0.012, -0.03 * p, 0.0]), [0.046 * p, 0.022 * p, 0.046 * p], bind, armor);
-            b.blob(add(c, [sx * 0.018, -0.047 * p, 0.0]), [0.038 * p, 0.010 * p, 0.040 * p], bind, trim);
+            let c = [sx * (SHOULDER_X + 0.016), h::SHOULDER + 0.030, -0.002];
+            b.blob(c, [0.054 * p, 0.026 * p, 0.060 * p], bind, armor);
+            b.blob(add(c, [sx * 0.006, -0.024 * p, 0.006]), [0.050 * p, 0.016 * p, 0.054 * p], bind, armor);
+            b.blob(add(c, [sx * 0.008, -0.040 * p, 0.006]), [0.046 * p, 0.008 * p, 0.048 * p], bind, trim);
+            // Dark underside so the plate separates from the cloak.
+            b.blob(add(c, [sx * 0.002, -0.012 * p, -0.012]), [0.044 * p, 0.010 * p, 0.046 * p], bind, collar);
         }
     }
 
@@ -586,8 +621,15 @@ pub fn build(look: &Look) -> WarriorMesh {
         b.blob([sx * 0.016, h::HEAD + 0.004, 0.045], [0.007, 0.004, 0.004], hb, pack([0.86, 0.90, 0.98], 1.0));
     }
     // Cap over crown and back of the head, and the fringe.
-    b.blob([0.0, h::HEAD + 0.014, -0.006], [0.046, 0.054, 0.050], hb, hair);
-    b.blob([0.0, h::HEAD + 0.03, 0.030], [0.040, 0.020, 0.022], hb, hair);
+    b.blob([0.0, h::HEAD + 0.012, -0.008], [0.050, 0.052, 0.054], hb, hair);
+    b.blob([0.0, h::HEAD + 0.026, 0.030], [0.044, 0.016, 0.024], hb, hair);
+    // Short pale bob: side locks and a fringe, kept under the crown.
+    if !look.kid {
+        for sx in [1.0f32, -1.0] {
+            b.blob([sx * 0.042, h::HEAD - 0.006, -0.002], [0.014, 0.042, 0.032], hb, hair);
+        }
+        b.blob([0.0, h::HEAD + 0.018, 0.040], [0.036, 0.014, 0.012], hb, hair);
+    }
     let open = 1.15; // half-angle of the open face
     let front = std::f32::consts::FRAC_PI_2;
     let (len, flare) = match look.hair {
