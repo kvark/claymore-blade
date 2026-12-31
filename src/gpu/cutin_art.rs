@@ -165,6 +165,31 @@ impl Renderer {
                 });
             }
         }
+        // Boss meshes upload here so create.rs stays untouched.
+        if !self.warriors.iter().any(|w| w.id == "ophelia") {
+            for (id, mesh) in [
+                ("ophelia", crate::boss::build_ophelia()),
+                ("worm", crate::boss::build_worm()),
+            ] {
+                let verts: Vec<MeshVertex> = mesh
+                    .verts
+                    .iter()
+                    .map(|&(pos, normal, joints, weights, color)| MeshVertex {
+                        pos,
+                        normal,
+                        joints,
+                        weights,
+                        color,
+                    })
+                    .collect();
+                self.warriors.push(WarriorGpu {
+                    id,
+                    buf: super::util::upload_slice(context, id, &verts),
+                    sheathed: mesh.sheathed,
+                    drawn: mesh.drawn,
+                });
+            }
+        }
         let Some(bake) = self.ink_bake.as_mut() else {
             return;
         };

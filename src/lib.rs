@@ -25,6 +25,7 @@ pub mod rng;
 pub mod skel;
 pub mod warrior;
 pub mod yoma;
+pub mod boss;
 pub mod world;
 
 pub use app::run;
