@@ -74,6 +74,22 @@ pub struct Burst {
     pub tint: [f32; 4],
 }
 
+/// Directional blood / gothic-ink spray droplet or streak emitted on impact.
+#[derive(Clone, Copy, Debug)]
+pub struct Spray {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub life: f32,
+    pub max: f32,
+    /// Streak length in normalized screen heights.
+    pub len: f32,
+    /// Streak thickness in normalized screen heights.
+    pub thick: f32,
+    pub tint: [f32; 4],
+}
+
 /// C4 crit splash: a brief blood-ink frame behind a SOLID hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Splash {
@@ -123,10 +139,10 @@ pub const HITSTOP_HIT: f32 = 0.06;
 pub const HITSTOP_SOLID: f32 = 0.075;
 pub const HITSTOP_KILL: f32 = 0.10;
 /// Extra trauma a SOLID (crit) outcome adds on top of the hit.
-pub const SOLID_TRAUMA: f32 = 0.14;
+pub const SOLID_TRAUMA: f32 = 0.34;
 /// Peak camera shake at trauma 1, as a fraction of the screen.
-pub const SHAKE_X: f32 = 0.018;
-pub const SHAKE_Y: f32 = 0.016;
+pub const SHAKE_X: f32 = 0.022;
+pub const SHAKE_Y: f32 = 0.019;
 
 /// Smooth ease-in-out (cubic smoothstep) on 0..1.
 pub fn ease_in_out(u: f32) -> f32 {
@@ -182,7 +198,10 @@ pub struct Fx {
     pub trauma: f32,
     pub hitstop: f32,
     pub flash: f32,
+    /// Frozen visual animation timestamp while hitstop is active (render-only).
+    hitstop_pose_t: Option<f32>,
     pub particles: Vec<Particle>,
+    pub sprays: Vec<Spray>,
     pub floaters: Vec<Floater>,
     pub bursts: Vec<Burst>,
     pub clips: ClipBank,
@@ -205,7 +224,9 @@ impl Default for Fx {
             trauma: 0.0,
             hitstop: 0.0,
             flash: 0.0,
+            hitstop_pose_t: None,
             particles: Vec::new(),
+            sprays: Vec::new(),
             floaters: Vec::new(),
             bursts: Vec::new(),
             clips: ClipBank::default(),
@@ -222,9 +243,16 @@ impl Fx {
         }
         self.splash = self.splash.filter(|s| s.life > 0.0);
         let sim = if self.hitstop > 0.0 {
+            if self.hitstop_pose_t.is_none() {
+                self.hitstop_pose_t = Some(self.time);
+            }
             self.hitstop = (self.hitstop - dt).max(0.0);
+            if self.hitstop <= 0.0 {
+                self.hitstop_pose_t = None;
+            }
             dt * 0.15
         } else {
+            self.hitstop_pose_t = None;
             dt
         };
         self.time += sim;
@@ -264,6 +292,20 @@ impl Fx {
         self.particles.retain(|p| p.life > 0.0);
         if self.particles.len() > 80 {
             self.particles.drain(0..self.particles.len() - 80);
+        }
+        // Blood / ink spray streaks advance on wall time so they burst cleanly
+        // even during the brief visual impact hit-stop.
+        let spray_dt = if self.hitstop > 0.0 { dt * 0.35 } else { dt };
+        for s in &mut self.sprays {
+            s.x += s.vx * spray_dt;
+            s.y += s.vy * spray_dt;
+            s.vx *= (1.0 - 2.6 * spray_dt).max(0.0);
+            s.vy = s.vy * (1.0 - 1.8 * spray_dt).max(0.0) + 0.55 * spray_dt;
+            s.life -= spray_dt;
+        }
+        self.sprays.retain(|s| s.life > 0.0);
+        if self.sprays.len() > 140 {
+            self.sprays.drain(0..self.sprays.len() - 140);
         }
         for f in &mut self.floaters {
             f.y += f.vy * sim;
@@ -386,6 +428,10 @@ impl Fx {
             for _ in 0..6 {
                 self.spawn_p(x, y, 0.035, "kenney/fx/spark.png", [0.92, 0.55, 0.28, 0.95], 0.4);
             }
+            self.emit_blood_ink_spray(x, y, if kind == "death" { 24 } else { 14 }, kind == "death");
+        }
+        if kind == "block" {
+            self.emit_steel_sparks(x, y, 8);
         }
         if kind == "death" {
             for _ in 0..10 {
@@ -446,6 +492,7 @@ impl Fx {
             self.add_trauma(SOLID_TRAUMA);
             self.hitstop = self.hitstop.max(HITSTOP_SOLID);
             self.push_camera(x, y, PUNCH_SOLID);
+            self.emit_blood_ink_spray(x, y, if kill { 22 } else { 16 }, true);
         }
         self.floaters.push(Floater {
             x: x - 0.03,
@@ -688,8 +735,75 @@ impl Fx {
         1.0 - ease_in_out(1.0 - self.wipe / WIPE_TIME)
     }
 
+    /// Render-only animation clock: freezes on the impact frame during
+    /// hit-stop without altering combat rules or simulation timing.
+    pub fn visual_time(&self) -> f32 {
+        self.hitstop_pose_t.unwrap_or(self.time)
+    }
+
     pub fn clip_of(&self, unit: &str) -> (FightClip, f32) {
         self.clips.of(unit, self.time)
+    }
+
+    /// Render-only clip sample: holds the exact impact pose during hit-stop.
+    pub fn clip_of_visual(&self, unit: &str) -> (FightClip, f32) {
+        self.clips.of(unit, self.visual_time())
+    }
+
+    /// Directional blood & gothic-ink spray burst on impact (C1/C4 style).
+    pub fn emit_blood_ink_spray(&mut self, x: f32, y: f32, count: usize, heavy: bool) {
+        let base_ang = -0.55 + (self.rng.next_f32() - 0.5) * 0.6;
+        for i in 0..count {
+            // Mix a focused directional spray fan (70%) with radial droplets (30%).
+            let ang = if i * 10 < count * 7 {
+                base_ang + (self.rng.next_f32() - 0.5) * 1.35
+            } else {
+                self.rng.next_f32() * std::f32::consts::TAU
+            };
+            let spd = (0.18 + self.rng.next_f32() * 0.42) * if heavy { 1.25 } else { 1.0 };
+            let ink = i % 3 == 0;
+            let tint = if ink {
+                [0.03, 0.025, 0.04, 0.92]
+            } else if i % 4 == 1 {
+                [0.58, 0.03, 0.04, 0.95]
+            } else {
+                [0.84, 0.06, 0.06, 0.95]
+            };
+            let max = 0.22 + self.rng.next_f32() * 0.22;
+            let len = (0.018 + self.rng.next_f32() * 0.034) * if heavy { 1.25 } else { 1.0 };
+            let thick = if ink { 0.0045 } else { 0.0038 } * if heavy { 1.2 } else { 1.0 };
+            self.sprays.push(Spray {
+                x,
+                y,
+                vx: ang.cos() * spd * 0.72,
+                vy: ang.sin() * spd - 0.08,
+                life: max,
+                max,
+                len,
+                thick,
+                tint,
+            });
+        }
+    }
+
+    /// Bright silver-steel clash sparks on a blocked strike.
+    pub fn emit_steel_sparks(&mut self, x: f32, y: f32, count: usize) {
+        for _ in 0..count {
+            let ang = self.rng.next_f32() * std::f32::consts::TAU;
+            let spd = 0.22 + self.rng.next_f32() * 0.34;
+            let max = 0.16 + self.rng.next_f32() * 0.14;
+            self.sprays.push(Spray {
+                x,
+                y,
+                vx: ang.cos() * spd * 0.75,
+                vy: ang.sin() * spd - 0.05,
+                life: max,
+                max,
+                len: 0.022 + self.rng.next_f32() * 0.020,
+                thick: 0.0028,
+                tint: [0.92, 0.95, 1.0, 0.95],
+            });
+        }
     }
 }
 
@@ -720,6 +834,39 @@ mod tests {
             assert_eq!(mid.draw_x(), 0.4, "short centred floaters do not move");
         }
         crate::font::set_screen(1280.0, 800.0);
+    }
+
+    #[test]
+    fn hitstop_freezes_visual_time_without_stopping_wall_clock() {
+        let mut fx = Fx::default();
+        fx.play_clip("clare", FightClip::Slash);
+        fx.tick(0.10);
+        fx.emit_hit(0.5, 0.5, 10, "hit");
+        assert!(fx.hitstop > 0.0);
+        let wall0 = fx.wall;
+        fx.tick(0.016);
+        let frozen = fx.visual_time();
+        fx.tick(0.016);
+        assert!((fx.visual_time() - frozen).abs() < 1e-6, "visual_time freezes during hitstop");
+        assert!(fx.wall > wall0 + 0.03, "wall clock keeps advancing for shake");
+        // After hitstop expires, visual_time resumes matching time.
+        fx.tick(0.08);
+        fx.tick(0.08);
+        assert_eq!(fx.hitstop, 0.0);
+        assert!((fx.visual_time() - fx.time).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hit_and_crit_emit_directional_blood_and_ink_sprays() {
+        let mut fx = Fx::default();
+        fx.emit_hit(0.5, 0.5, 8, "hit");
+        assert!(fx.sprays.len() >= 10, "hit emits sprays: {}", fx.sprays.len());
+        let has_ink = fx.sprays.iter().any(|s| s.tint[0] < 0.1 && s.tint[1] < 0.1);
+        let has_blood = fx.sprays.iter().any(|s| s.tint[0] > 0.5 && s.tint[1] < 0.15);
+        assert!(has_ink && has_blood, "spray mixes ink and crimson blood");
+        let n0 = fx.sprays.len();
+        fx.emit_outcome(0.5, 0.5, "solid", 14);
+        assert!(fx.sprays.len() > n0, "crit adds extra spray burst");
     }
 
     #[test]

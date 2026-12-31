@@ -2,6 +2,28 @@ use super::*;
 
 impl Renderer {
     pub(super) fn draw_fx(&self, rc: &mut impl gpu::traits::RenderPipelineEncoder<BufferPiece = gpu::BufferPiece>, game: &Game) {
+        let [w, h] = game.ui.screen;
+        let aspect = h / w.max(1.0);
+        // Dynamic sword-trail / claw-rake ribbons projected from 3D swing arcs.
+        for seg in super::board::swing_ribbons(game, w, h) {
+            let (outer, core) = if seg.enemy {
+                ([0.04, 0.02, 0.03, 0.72 * seg.alpha], [0.88, 0.07, 0.06, 0.90 * seg.alpha])
+            } else {
+                ([0.03, 0.04, 0.06, 0.65 * seg.alpha], [0.90, 0.94, 1.0, 0.88 * seg.alpha])
+            };
+            self.draw_streak(rc, seg.p0, seg.p1, seg.width * 1.45, aspect, outer);
+            self.draw_streak(rc, seg.p0, seg.p1, seg.width * 0.75, aspect, core);
+        }
+        // Directional blood & gothic-ink spray bursts on impact.
+        for s in &game.fx.sprays {
+            let a = (s.life / s.max).clamp(0.0, 1.0);
+            let spd = (s.vx * s.vx + s.vy * s.vy).sqrt().max(1e-4);
+            let dx = (s.vx / spd) * s.len * aspect * (0.45 + 0.55 * a);
+            let dy = (s.vy / spd) * s.len * (0.45 + 0.55 * a);
+            let mut tint = s.tint;
+            tint[3] *= a;
+            self.draw_streak(rc, [s.x - dx, s.y - dy], [s.x, s.y], s.thick * (0.5 + 0.5 * a), aspect, tint);
+        }
         for p in &game.fx.particles {
             let a = (p.life / p.max).clamp(0.0, 1.0);
             let mut tint = p.tint;
@@ -44,6 +66,33 @@ impl Renderer {
         }
         if game.fx.flash > 0.02 {
             self.rect(rc, [0.0, 0.0, 1.0, 1.0], [0.92, 0.82, 0.72, game.fx.flash * 0.4]);
+        }
+    }
+
+    /// Stamp a smooth tapered stroke between two normalized screen points.
+    fn draw_streak(
+        &self,
+        rc: &mut impl gpu::traits::RenderPipelineEncoder<BufferPiece = gpu::BufferPiece>,
+        p0: [f32; 2],
+        p1: [f32; 2],
+        thick: f32,
+        aspect: f32,
+        tint: [f32; 4],
+    ) {
+        if tint[3] <= 0.01 {
+            return;
+        }
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let dist = ((dx / aspect.max(1e-3)).powi(2) + dy * dy).sqrt();
+        let dot = self.tex("kenney/fx/circle.png");
+        let steps = ((dist / (thick * 0.22).max(0.0015)).ceil() as usize).clamp(3, 24);
+        for i in 0..steps {
+            let u = (i as f32 + 0.5) / steps as f32;
+            let x = p0[0] + dx * u;
+            let y = p0[1] + dy * u;
+            let t = thick * (0.55 + 0.45 * u);
+            self.blit(rc, dot, [x - t * aspect * 0.5, y - t * 0.5, t * aspect, t], tint);
         }
     }
 

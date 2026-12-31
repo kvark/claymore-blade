@@ -115,14 +115,14 @@ impl Renderer {
         yaw: u8,
     ) {
         let actor = current_unit(combat);
-        let t = game.fx.time;
+        let t = game.fx.visual_time();
         let hurt = game.fx.hitstop > 0.0 || game.fx.flash > 0.0;
         for u in &combat.units {
             if u.dead {
                 continue;
             }
             let cell = core_hex(u);
-            let (x, z, glide_from) = glide_world(game, &u.id, cell, size, yaw);
+            let (mut x, mut z, glide_from) = glide_world(game, &u.id, cell, size, yaw);
             // Feet stay on the hex tops mid-glide (eased between the two heights).
             let ground_at = |c: crate::hex::Axial| {
                 combat
@@ -137,7 +137,14 @@ impl Renderer {
                 None => ground_at(cell),
             };
             let acting = actor.map(|a| a.id == u.id).unwrap_or(false);
-            let (clip, clip_u) = game.fx.clip_of(&u.id);
+            let (clip, clip_u) = game.fx.clip_of_visual(&u.id);
+            // Render-only impact shudder during hit-stop on a recoiling unit.
+            if game.fx.hitstop > 0.0 && clip == crate::fx::FightClip::Hurt {
+                let jitter = if ((game.fx.wall * 90.0) as i32) % 2 == 0 { 1.0 } else { -1.0 };
+                let amp = size * 0.045;
+                x += jitter * amp;
+                z -= jitter * amp * 0.6;
+            }
             let unit_size = size * figure_size(&u.template_id);
             let glow = ((u.trans as f32) / 100.0).clamp(0.0, 1.0) * 0.55
                 + if acting { 0.25 } else { 0.0 };
@@ -188,7 +195,49 @@ impl Renderer {
                 rc.bind_vertex(0, self.prism.into());
                 continue;
             }
-            // Prefer archive GLB: Clare/fighters → vika, yoma/enemies → valefor.
+            // Original procedural Yoma monster (yoma.rs) for common & Long Yoma.
+            if let Some(y) = yoma_for(self, &u.template_id, u.side) {
+                let face = (u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
+                    + (yaw as f32) * std::f32::consts::FRAC_PI_2
+                    + std::f32::consts::PI;
+                let scale = unit_size * YOMA_PROC_SCALE * unit_tier_scale(&u.template_id, u.side);
+                let body = archive_body(ArchiveKind::Valefor);
+                let pose_in = PoseInput {
+                    x,
+                    z,
+                    size: unit_size,
+                    facing: u.facing,
+                    cam_yaw: yaw,
+                    time: t
+                        + (u.id.bytes().fold(0u32, |a, b| a.wrapping_add(b as u32)) as f32) * 0.07,
+                    color: u.color,
+                    side: u.side,
+                    acting,
+                    hurt: hurt && acting,
+                    trans: u.trans,
+                    clip,
+                    clip_u,
+                };
+                let [cr, cg, cb] = WARRIOR_TINT;
+                let locals = HuntLocal {
+                    world: [x, ground, z, scale * YOMA_PROC_WIDTH],
+                    color: [cr, cg, cb, scale],
+                    pose: [face.cos(), face.sin(), 0.0, 0.05 + glow * 0.3],
+                    rim: body.rim,
+                    mat: [0.0, nest::YOMA_TOON, WARRIOR_KEEP_ALBEDO, 0.0],
+                    joints: crate::yoma::yoma_palette(&pose_in),
+                };
+                let (first, count) = y.drawn;
+                rc.bind_vertex(0, y.buf.into());
+                let hull = nest::ink_hull_px(locals, nest::hull_px(&u.template_id, u.side));
+                for locals in [locals, hull] {
+                    rc.bind(1, &HuntDraw { locals });
+                    rc.draw(first, count, 0, 1);
+                }
+                rc.bind_vertex(0, self.prism.into());
+                continue;
+            }
+            // Prefer archive GLB for remaining units (bosses / fallback).
             let archive = archive_mesh_for(self, &u.template_id, u.side);
             if let Some((kind, buf, count)) = archive {
                 let face = (u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
@@ -495,7 +544,12 @@ pub(super) fn warrior_kind(template_id: &str) -> ArchiveKind {
     }
 }
 
-/// The procedural warrior for a party unit; yoma keep their archive mesh.
+/// Procedural Yoma scale (matches Valefor's looming height over Clare).
+pub(super) const YOMA_PROC_SCALE: f32 = 2.35;
+/// Procedural Yoma XZ width relative to height (already sculpted gaunt & wide-stanced).
+pub(super) const YOMA_PROC_WIDTH: f32 = 1.05;
+
+/// The procedural warrior for a party unit.
 pub(super) fn warrior_for<'a>(r: &'a Renderer, template_id: &str, side: Side) -> Option<&'a WarriorGpu> {
     if side != Side::Player {
         return None;
@@ -505,6 +559,132 @@ pub(super) fn warrior_for<'a>(r: &'a Renderer, template_id: &str, side: Side) ->
         return None;
     }
     r.warriors.iter().find(|w| w.id == template_id)
+}
+
+/// The procedural Yoma for common and Long Yoma enemies.
+pub(super) fn yoma_for<'a>(r: &'a Renderer, template_id: &str, side: Side) -> Option<&'a WarriorGpu> {
+    if side != Side::Enemy {
+        return None;
+    }
+    if !matches!(template_id, "yoma" | "yoma_stretch") {
+        return None;
+    }
+    r.warriors.iter().find(|w| w.id == template_id)
+}
+
+/// One projected 2D ribbon segment along a swinging unit's blade or claw arc.
+pub(super) struct RibbonSeg {
+    pub p0: [f32; 2],
+    pub p1: [f32; 2],
+    pub width: f32,
+    pub alpha: f32,
+    pub enemy: bool,
+}
+
+/// Screen-space sword-trail / claw-rake ribbon segments for any fighter
+/// currently sweeping through a Slash or Flash attack clip.
+pub(super) fn swing_ribbons(game: &Game, w: f32, h: f32) -> Vec<RibbonSeg> {
+    let mut out = Vec::new();
+    let Some(combat) = game.combat.as_ref().filter(|_| game.mode == Mode::Combat) else {
+        return out;
+    };
+    let size = board_size(combat.cols, combat.rows, w, h);
+    let pan = Renderer::pan(game, w, h);
+    let zoom = game.view_camera().1;
+    let yaw = game.ui.yaw;
+    let (ox, oy) = camera_origin(combat.cols, combat.rows, size, w, h, pan, zoom, yaw);
+
+    for u in &combat.units {
+        if u.dead {
+            continue;
+        }
+        let (clip, u_raw) = game.fx.clip_of_visual(&u.id);
+        let (head, tail, fade) = match clip {
+            crate::fx::FightClip::Slash => {
+                let c = crate::skel::SLASH_CONTACT_U;
+                // Enemy claw ribbon fires on the strike, not the early telegraph coil.
+                let s0 = if u.side == Side::Enemy { c } else { (c - 0.05).max(0.0) };
+                let s1 = (c + 0.44).min(1.0);
+                if u_raw < s0 || u_raw > s1 {
+                    continue;
+                }
+                let p = ((u_raw - s0) / (s1 - s0)).clamp(0.0, 1.0);
+                let head = crate::fx::ease_out((p * 1.55).min(1.0));
+                let tail = (p * 1.25 - 0.25).max(0.0);
+                let fade = if p < 0.72 { 1.0 } else { (1.0 - (p - 0.72) / 0.28).clamp(0.0, 1.0) };
+                (head, tail, fade)
+            }
+            crate::fx::FightClip::Flash => {
+                if u_raw > 0.75 {
+                    continue;
+                }
+                let p = (u_raw / 0.75).clamp(0.0, 1.0);
+                let head = crate::fx::ease_out((p * 1.8).min(1.0));
+                let tail = (p * 1.3 - 0.3).max(0.0);
+                let fade = (1.0 - p * 0.85).clamp(0.0, 1.0);
+                (head, tail, fade)
+            }
+            _ => continue,
+        };
+        if head <= tail + 0.02 || fade <= 0.02 {
+            continue;
+        }
+        let cell = core_hex(u);
+        let (wx, wz, _) = glide_world(game, &u.id, cell, size, yaw);
+        let ground = combat
+            .terrain
+            .iter()
+            .find(|(hx, _)| *hx == cell)
+            .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
+            .unwrap_or(0.0);
+        // Match draw_units facing convention so the arc sweeps forward across the target.
+        let face = (u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
+            + (yaw as f32) * std::f32::consts::FRAC_PI_2
+            + std::f32::consts::PI;
+        let (fwd_x, fwd_z) = (face.cos(), face.sin());
+        let (right_x, right_z) = (-fwd_z, fwd_x);
+        let enemy = u.side == Side::Enemy;
+        let unit_size = size * figure_size(&u.template_id);
+        let reach = unit_size * if enemy { 1.75 } else { 1.95 };
+        let base_y = ground + unit_size * if enemy { 1.05 } else { 1.10 };
+
+        let project = |s: f32, radial_mul: f32, y_off: f32| -> [f32; 2] {
+            let ang = -1.35 + s * 2.60;
+            let r = reach * radial_mul;
+            let fwd = ang.cos() * r;
+            let side = -ang.sin() * r * 0.85;
+            let lift = (0.55 - s * 0.85) * unit_size * 0.95 + y_off;
+            let px = wx + fwd_x * fwd + right_x * side;
+            let pz = wz + fwd_z * fwd + right_z * side;
+            let (sx, sy) = world_to_iso(px, base_y + lift, pz);
+            [(ox + sx * zoom) / w, (oy + sy * zoom) / h]
+        };
+
+        let steps = 12usize;
+        let lanes: &[(f32, f32)] = if enemy {
+            &[(0.88, -0.14 * unit_size), (1.0, 0.0), (0.92, 0.14 * unit_size)]
+        } else {
+            &[(1.0, 0.0)]
+        };
+        for &(rmul, yoff) in lanes {
+            for i in 0..steps {
+                let f0 = i as f32 / steps as f32;
+                let f1 = (i + 1) as f32 / steps as f32;
+                let s0 = tail + (head - tail) * f0;
+                let s1 = tail + (head - tail) * f1;
+                let taper = (f1 * 0.85 + 0.15).powf(0.8);
+                let width = (if enemy { 0.008 } else { 0.022 }) * taper * (zoom / 1.4).clamp(0.7, 1.5);
+                out.push(RibbonSeg {
+                    p0: project(s0, rmul, yoff),
+                    p1: project(s1, rmul, yoff),
+                    width,
+                    alpha: fade * taper,
+                    enemy,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Base albedo per terrain. Tuned so Lavapipe (software Vulkan) can tell types apart
