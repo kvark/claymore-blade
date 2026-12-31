@@ -181,6 +181,59 @@ pub struct Glide {
     pub t0: f32,
 }
 
+/// Render-only death of an enemy: stagger, split along the cut, ink burst,
+/// then an ink dissolve into the ground. Never read by the rules.
+#[derive(Clone, Debug)]
+pub struct Corpse {
+    pub id: String,
+    pub template_id: String,
+    pub hex: Axial,
+    pub facing: i32,
+    /// Wall-clock start (hit-stop does not stretch the death).
+    pub t0: f32,
+    /// Screen position of the body, for the burst.
+    pub screen: [f32; 2],
+    burst_done: bool,
+}
+
+/// Seconds: stagger, split, dissolve.
+pub const DEATH_STAGGER: f32 = 0.22;
+pub const DEATH_SPLIT: f32 = 0.38;
+pub const DEATH_DISSOLVE: f32 = 1.0;
+pub const DEATH_TOTAL: f32 = DEATH_STAGGER + DEATH_SPLIT + DEATH_DISSOLVE;
+
+/// Pose of a dying enemy at age t seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeathPose {
+    /// 0..1 stagger recoil.
+    pub stagger: f32,
+    /// Collapse progress 0..1 (body tips backward onto the ground).
+    pub split: f32,
+    /// 0..1 dissolve progress (shader dither).
+    pub dissolve: f32,
+}
+
+pub fn death_pose(t: f32) -> DeathPose {
+    let stagger = (t / DEATH_STAGGER).clamp(0.0, 1.0);
+    let sp = ((t - DEATH_STAGGER) / DEATH_SPLIT).clamp(0.0, 1.0);
+    let split = ease_out(sp);
+    let dissolve = ((t - DEATH_STAGGER - DEATH_SPLIT) / DEATH_DISSOLVE).clamp(0.0, 1.0);
+    DeathPose { stagger, split, dissolve }
+}
+
+/// Render-only directional flinch of a defender.
+#[derive(Clone, Debug)]
+pub struct Flinch {
+    pub id: String,
+    /// World-space (unyawed) direction away from the attacker, unit length.
+    pub dir: [f32; 2],
+    /// Peak offset in world units.
+    pub amp: f32,
+    pub t0: f32,
+}
+
+pub const FLINCH_TIME: f32 = 0.34;
+
 pub struct Fx {
     pub time: f32,
     /// Unscaled clock (hitstop never slows it): shake noise and the wipe.
@@ -206,6 +259,10 @@ pub struct Fx {
     pub bursts: Vec<Burst>,
     pub clips: ClipBank,
     rng: Rng,
+    /// Enemies seen alive on the board, to spot the moment one dies.
+    live_enemies: Vec<(String, String, Axial, i32)>,
+    pub corpses: Vec<Corpse>,
+    flinches: Vec<Flinch>,
 }
 
 impl Default for Fx {
@@ -231,6 +288,9 @@ impl Default for Fx {
             bursts: Vec::new(),
             clips: ClipBank::default(),
             rng: Rng::new(0xC1A4_0001),
+            live_enemies: Vec::new(),
+            corpses: Vec::new(),
+            flinches: Vec::new(),
         }
     }
 }
@@ -257,6 +317,29 @@ impl Fx {
         };
         self.time += sim;
         self.wall += dt;
+        // Hold a fresh corpse on its stagger while the kill splash covers the
+        // board, so the collapse and dissolve play where they can be seen.
+        if self.splash.is_some() {
+            for c in &mut self.corpses {
+                if self.wall - c.t0 < DEATH_STAGGER {
+                    c.t0 += dt;
+                }
+            }
+        }
+        let wall = self.wall;
+        let mut bursts = Vec::new();
+        for c in &mut self.corpses {
+            if !c.burst_done && wall - c.t0 >= DEATH_STAGGER + DEATH_SPLIT * 0.6 {
+                c.burst_done = true;
+                bursts.push(c.screen);
+            }
+        }
+        for [x, y] in bursts {
+            self.emit_blood_ink_spray(x, y - 0.03, 30, true);
+            self.emit_dust(x, y + 0.02);
+        }
+        self.corpses.retain(|c| wall - c.t0 < DEATH_TOTAL);
+        self.flinches.retain(|f| wall - f.t0 < FLINCH_TIME);
         self.wipe = (self.wipe - dt).max(0.0);
         // The swing's frame is over: later emits are not part of its strike.
         self.strike_gate = None;
@@ -672,6 +755,68 @@ impl Fx {
     pub fn forget_units(&mut self) {
         self.seen.clear();
         self.glides.clear();
+        self.live_enemies.clear();
+        self.corpses.clear();
+        self.flinches.clear();
+    }
+
+    /// Spot enemies that just died and start their render-only death.
+    /// units: (id, template, side enemy?, dead, core hex, facing).
+    pub fn note_deaths<'a>(
+        &mut self,
+        units: impl Iterator<Item = (&'a str, &'a str, bool, bool, Axial, i32)>,
+    ) {
+        let mut live = Vec::new();
+        for (id, template, enemy, dead, hex, facing) in units {
+            if !enemy {
+                continue;
+            }
+            if !dead {
+                live.push((id.to_string(), template.to_string(), hex, facing));
+                continue;
+            }
+            if let Some((_, t, h, f)) = self.live_enemies.iter().find(|e| e.0 == id) {
+                if !self.corpses.iter().any(|c| c.id == id) {
+                    let screen = [0.5, 0.5];
+                    self.corpses.push(Corpse {
+                        id: id.to_string(),
+                        template_id: t.clone(),
+                        hex: *h,
+                        facing: *f,
+                        t0: self.wall,
+                        screen,
+                        burst_done: false,
+                    });
+                }
+            }
+        }
+        self.live_enemies = live;
+    }
+
+    /// Place a fresh corpse's burst at its screen position.
+    pub fn set_corpse_screen(&mut self, id: &str, p: [f32; 2]) {
+        if let Some(c) = self.corpses.iter_mut().find(|c| c.id == id) {
+            c.screen = p;
+        }
+    }
+
+    /// Start a directional flinch on a defender, pushed along dir (world XZ,
+    /// unyawed) and scaled by damage.
+    pub fn note_flinch(&mut self, id: &str, dir: [f32; 2], dmg: i32) {
+        let l = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+        let dir = if l > 1e-4 { [dir[0] / l, dir[1] / l] } else { [0.0, -1.0] };
+        let amp = 0.05 + 0.16 * (dmg.max(0) as f32 / 24.0).min(1.0);
+        self.flinches.retain(|f| f.id != id);
+        self.flinches.push(Flinch { id: id.to_string(), dir, amp, t0: self.wall });
+    }
+
+    /// Current flinch offset (world XZ, unyawed) and lean amount for a unit.
+    pub fn flinch_of(&self, id: &str) -> Option<([f32; 2], f32)> {
+        let f = self.flinches.iter().find(|f| f.id == id)?;
+        let u = ((self.wall - f.t0) / FLINCH_TIME).clamp(0.0, 1.0);
+        // Snap away fast, settle back with a small overshoot.
+        let k = if u < 0.25 { ease_out(u / 0.25) } else { (1.0 - (u - 0.25) / 0.75) * (1.0 - 0.35 * ((u - 0.25) * 9.0).sin()) };
+        Some(([f.dir[0] * f.amp * k, f.dir[1] * f.amp * k], k * f.amp))
     }
 
     /// Active glide for a unit: (from, to, eased progress, raw progress).
@@ -1121,5 +1266,51 @@ mod tests {
         assert!(crate::skel::slash_windup(c * 0.9) > 0.95, "blade fully drawn back before contact");
         assert!(crate::skel::slash_windup(c + 0.12) < 0.01, "and gone right after");
         assert!(crate::skel::hurt_recoil(0.12) > 0.99 && crate::skel::hurt_recoil(1.0) < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod death_feel_tests {
+    use super::*;
+
+    #[test]
+    fn death_runs_stagger_then_split_then_dissolve() {
+        let a = death_pose(0.1);
+        assert!(a.stagger > 0.0 && a.split == 0.0 && a.dissolve == 0.0);
+        let b = death_pose(DEATH_STAGGER + DEATH_SPLIT * 0.5);
+        assert!(b.split > 0.05 && b.dissolve == 0.0);
+        let c = death_pose(DEATH_STAGGER + DEATH_SPLIT + 0.5);
+        assert!(c.dissolve > 0.4 && c.dissolve < 0.6);
+        assert_eq!(death_pose(DEATH_TOTAL + 0.1).dissolve, 1.0);
+    }
+
+    #[test]
+    fn corpses_start_only_when_a_seen_enemy_dies_and_expire() {
+        let mut fx = Fx::default();
+        let h = Axial { q: 3, r: 2 };
+        fx.note_deaths([("yoma-0", "yoma", true, false, h, 3), ("clare", "clare", false, false, h, 1)].into_iter());
+        assert!(fx.corpses.is_empty());
+        fx.note_deaths([("yoma-0", "yoma", true, true, h, 3), ("clare", "clare", false, true, h, 1)].into_iter());
+        assert_eq!(fx.corpses.len(), 1, "only the enemy leaves a corpse");
+        for _ in 0..40 {
+            fx.tick(0.05);
+        }
+        assert!(fx.corpses.is_empty(), "corpse dissolves away");
+    }
+
+    #[test]
+    fn flinch_pushes_away_and_scales_with_damage() {
+        let mut fx = Fx::default();
+        fx.note_flinch("a", [1.0, 0.0], 4);
+        fx.note_flinch("b", [0.0, 2.0], 30);
+        fx.tick(0.08);
+        let (da, _) = fx.flinch_of("a").unwrap();
+        let (db, _) = fx.flinch_of("b").unwrap();
+        assert!(da[0] > 0.0 && da[1].abs() < 1e-6);
+        assert!(db[1] > da[0], "heavier hit flinches farther: {db:?} vs {da:?}");
+        for _ in 0..10 {
+            fx.tick(0.05);
+        }
+        assert!(fx.flinch_of("a").is_none());
     }
 }

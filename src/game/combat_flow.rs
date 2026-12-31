@@ -537,6 +537,12 @@ impl Game {
                 self.fx.emit_hit(p[0], p[1] - 0.02, ev.dmg, ev.kind);
                 audio::play("hit");
                 self.fx.play_clip(&ev.id, crate::fx::FightClip::Hurt);
+                // Render-only directional flinch away from the attacker.
+                if let Some((_, from)) = actor.as_ref() {
+                    let (ax, az) = crate::hex::axial_to_world(*from, 1.0);
+                    let (dx, dz) = crate::hex::axial_to_world(ev.hex, 1.0);
+                    self.fx.note_flinch(&ev.id, [dx - ax, dz - az], ev.dmg);
+                }
             }
             if ev.heal > 0 {
                 self.fx.emit_heal(p[0], p[1], ev.heal);

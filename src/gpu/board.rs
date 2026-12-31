@@ -145,6 +145,12 @@ impl Renderer {
                 x += jitter * amp;
                 z -= jitter * amp * 0.6;
             }
+            // Render-only directional flinch away from the attacker.
+            if let Some((d, _)) = game.fx.flinch_of(&u.id) {
+                let (dx, dz) = crate::iso::rotate_yaw(d[0], d[1], yaw);
+                x += dx * size;
+                z += dz * size;
+            }
             let unit_size = size * figure_size(&u.template_id);
             let glow = ((u.trans as f32) / 100.0).clamp(0.0, 1.0) * 0.55
                 + if acting { 0.25 } else { 0.0 };
@@ -197,6 +203,12 @@ impl Renderer {
             }
             // Original procedural Yoma monster (yoma.rs) for common & Long Yoma.
             if let Some(y) = yoma_for(self, &u.template_id, u.side) {
+                // Per-type look: Long Yoma stretch, common yoma hulk or skitter.
+                let y = self
+                    .warriors
+                    .iter()
+                    .find(|w| w.id == crate::yoma::variant_mesh(&u.template_id, &u.id))
+                    .unwrap_or(y);
                 let face = (u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
                     + (yaw as f32) * std::f32::consts::FRAC_PI_2
                     + std::f32::consts::PI;
@@ -359,6 +371,85 @@ impl Renderer {
                     rc.bind(1, &HuntDraw { locals });
                     rc.draw(0, self.fighter_count, 0, 1);
                 }
+            }
+            rc.bind_vertex(0, self.prism.into());
+        }
+        // Render-only enemy deaths: stagger, split along the cut into two
+        // halves, then an ink dissolve into the ground. The rules already
+        // removed the unit; this only draws what is left of it.
+        for corpse in &game.fx.corpses {
+            let u = combat.units.iter().find(|u| u.id == corpse.id);
+            let template_id = corpse.template_id.as_str();
+            let mesh_id = crate::yoma::variant_mesh(template_id, &corpse.id);
+            let mesh = self.warriors.iter().find(|w| w.id == mesh_id);
+            let boss = match template_id {
+                "ophelia" | "worm" => self.warriors.iter().find(|w| w.id == template_id),
+                _ => None,
+            };
+            let Some(m) = mesh.or(boss) else { continue };
+            let is_yoma = mesh.is_some() && matches!(template_id, "yoma" | "yoma_stretch");
+            let dp = crate::fx::death_pose(game.fx.wall - corpse.t0);
+            let (mut x, z) = axial_to_world_yaw(corpse.hex, size, yaw);
+            // Stagger: recoil backward, away from where it faced.
+            let face = (corpse.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
+                + (yaw as f32) * std::f32::consts::FRAC_PI_2
+                + std::f32::consts::PI;
+            let back = dp.stagger * size * 0.10;
+            x -= face.sin() * back;
+            let z = z - face.cos() * back;
+            let ground = combat
+                .terrain
+                .iter()
+                .find(|(h, _)| *h == corpse.hex)
+                .map(|(_, tr)| terrain_height(*tr, size).max(0.0))
+                .unwrap_or(0.0);
+            let unit_size = size * figure_size(template_id);
+            let (scale, width) = if is_yoma {
+                (unit_size * YOMA_PROC_SCALE * unit_tier_scale(template_id, Side::Enemy), YOMA_PROC_WIDTH)
+            } else {
+                (unit_size * BOSS_PROC_SCALE * unit_tier_scale(template_id, Side::Enemy), BOSS_PROC_WIDTH)
+            };
+            let pose_in = PoseInput {
+                x,
+                z,
+                size: unit_size,
+                facing: corpse.facing,
+                cam_yaw: yaw,
+                time: game.fx.visual_time(),
+                color: u.map(|u| u.color).unwrap_or([0.5, 0.2, 0.2]),
+                side: Side::Enemy,
+                acting: false,
+                hurt: true,
+                trans: 0,
+                clip: crate::fx::FightClip::Hurt,
+                clip_u: (0.3 + 0.5 * dp.stagger).min(1.0),
+            };
+            let joints = if is_yoma {
+                crate::yoma::yoma_palette(&pose_in)
+            } else if template_id == "ophelia" {
+                crate::boss::ophelia_palette(&pose_in)
+            } else {
+                crate::boss::worm_palette(&pose_in)
+            };
+            let body = archive_body(ArchiveKind::Valefor);
+            let [cr, cg, cb] = WARRIOR_TINT;
+            // Bosses collapse instead of splitting (their joints are not limbs).
+            let split = if is_yoma { dp.split } else { 0.0 };
+            let squash = if is_yoma { 1.0 } else { 1.0 - 0.65 * ((game.fx.wall - corpse.t0 - crate::fx::DEATH_STAGGER) / crate::fx::DEATH_SPLIT).clamp(0.0, 1.0) };
+            let locals = HuntLocal {
+                world: [x, ground, z, scale * width],
+                color: [cr, cg, cb, scale * squash],
+                pose: [face.cos(), face.sin(), split, -2.0 - dp.dissolve],
+                rim: body.rim,
+                mat: [0.0, nest::YOMA_TOON, WARRIOR_KEEP_ALBEDO, 0.0],
+                joints,
+            };
+            let (first, count) = m.drawn;
+            rc.bind_vertex(0, m.buf.into());
+            let hull = nest::ink_hull_px(locals, nest::hull_px(template_id, Side::Enemy));
+            for locals in [locals, hull] {
+                rc.bind(1, &HuntDraw { locals });
+                rc.draw(first, count, 0, 1);
             }
             rc.bind_vertex(0, self.prism.into());
         }

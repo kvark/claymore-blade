@@ -348,9 +348,29 @@ impl Game {
         }
         // Eased hex-to-hex glides follow the rules' unit moves (presentation).
         match (self.mode, self.combat.as_ref()) {
-            (Mode::Combat, Some(c)) => self
-                .fx
-                .track_units(c.units.iter().filter(|u| !u.dead).map(|u| (u.id.as_str(), core_hex(u)))),
+            (Mode::Combat, Some(c)) => {
+                self.fx
+                    .track_units(c.units.iter().filter(|u| !u.dead).map(|u| (u.id.as_str(), core_hex(u))));
+                // Render-only: enemies that just died leave a corpse that
+                // staggers, splits and dissolves (the sim never waits on it).
+                let dying: Vec<(String, String, bool, bool, Axial, i32)> = c
+                    .units
+                    .iter()
+                    .map(|u| (u.id.clone(), u.template_id.clone(), u.side == crate::combat::Side::Enemy, u.dead, core_hex(u), u.facing))
+                    .collect();
+                let before = self.fx.corpses.len();
+                self.fx.note_deaths(
+                    dying.iter().map(|(a, b, e, d, h, f)| (a.as_str(), b.as_str(), *e, *d, *h, *f)),
+                );
+                if self.fx.corpses.len() > before {
+                    let fresh: Vec<(String, Axial)> =
+                        self.fx.corpses[before..].iter().map(|c| (c.id.clone(), c.hex)).collect();
+                    for (id, hex) in fresh {
+                        let p = self.hex_screen(hex);
+                        self.fx.set_corpse_screen(&id, p);
+                    }
+                }
+            }
             _ => self.fx.forget_units(),
         }
         if self.esc_arm > 0.0 {

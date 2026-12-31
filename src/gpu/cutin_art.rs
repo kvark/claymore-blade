@@ -144,8 +144,8 @@ impl Renderer {
         super::util::retire_uploads(context);
         // Upload original procedural Yoma models once (avoids touching create.rs).
         if !self.warriors.iter().any(|w| w.id == "yoma") {
-            for id in ["yoma", "yoma_stretch"] {
-                let mesh = crate::yoma::build(&crate::yoma::look_for(id));
+            for id in ["yoma", "yoma_stretch", crate::yoma::SKITTER_MESH] {
+                let mesh = crate::yoma::build(&crate::yoma::look_for_mesh(id));
                 let verts: Vec<MeshVertex> = mesh
                     .verts
                     .iter()
