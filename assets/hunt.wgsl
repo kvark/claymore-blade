@@ -264,7 +264,7 @@ fn vs_main(v: Vertex) -> VSOut {
     // Plate and blade: a cold, tight sun glint (metal in vc.w).
     let glint = pow(max(dot(reflect(-sun_dir, n), VIEW), 0.0), 10.0);
     // metal 1.0 marks a yoma accent (eyes, horn tips, crest, spines): unlit.
-    let emissive = warrior && vc.w > 0.97;
+    let emissive = warrior && vc.w > EMISSIVE_THRESHOLD;
     lit += vec3<f32>(0.78, 0.84, 0.95) * (glint * 0.9 * vc.w) * select(1.0, 0.0, emissive);
     lit = select(lit, vc.xyz * 1.35 + vec3<f32>(0.08), emissive);
     // Yoki release: pose.w in (-1.5, 0) is the release strength, stored negative
@@ -276,7 +276,8 @@ fn vs_main(v: Vertex) -> VSOut {
     }
     // Pale Claymore hair: preserve some shading without letting the night
     // lighting merge it with the silver-steel armor.
-    if (warrior && abs(vc.w - 0.5) < 0.01) {
+    // HAIR_TAG and the other material tags are injected by src/io.rs from warrior.rs.
+    if (warrior && abs(vc.w - HAIR_TAG) < 0.01) {
         lit = albedo * (0.80 + 0.18 * sun);
     }
     // Silhouette rim: the iso camera looks down -(1, 1, 1), so normals
