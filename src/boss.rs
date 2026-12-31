@@ -169,10 +169,10 @@ pub fn build_ophelia() -> WarriorMesh {
     let armor = pack([0.16, 0.15, 0.20], 0.7);
     let trim = pack([0.55, 0.52, 0.58], 0.7);
     let skin = pack([0.96, 0.88, 0.82], 0.0);
-    let hair = pack([0.28, 0.18, 0.24], 0.0);
-    let hair_hi = pack([0.42, 0.28, 0.34], 0.0);
-    let cape_o = pack([0.28, 0.16, 0.24], 0.0);
-    let cape_i = pack([0.38, 0.16, 0.22], 0.0);
+    let hair = pack([0.16, 0.08, 0.12], 0.0);
+    let hair_hi = pack([0.34, 0.18, 0.24], 0.0);
+    let cape_o = pack([0.22, 0.10, 0.16], 0.0);
+    let cape_i = pack([0.46, 0.16, 0.22], 0.0);
     let lip = pack([0.28, 0.04, 0.07], 0.0);
     let tooth = pack([0.92, 0.90, 0.84], 0.15);
     let eye = pack([0.72, 0.62, 0.28], 0.4);
@@ -244,20 +244,20 @@ pub fn build_ophelia() -> WarriorMesh {
     for sx in [1.0f32, -1.0] {
         b.blob([sx * 0.016, 0.938, 0.046], [0.008, 0.005, 0.004], 3, 5, hb, eye);
     }
-    // Wide grin: dark mouth, teeth row, upturned corners
-    b.blob([0.0, 0.900, 0.050], [0.034, 0.014, 0.010], 3, 6, hb, lip);
-    for i in 0..5 {
-        let fx = -0.016 + i as f32 * 0.008;
-        b.blob([fx, 0.904, 0.050], [0.0032, 0.0045, 0.0025], 3, 4, hb, tooth);
+    // Wide manic grin: dark mouth, teeth row, upturned corners
+    b.blob([0.0, 0.898, 0.052], [0.040, 0.018, 0.012], 3, 6, hb, lip);
+    for i in 0..6 {
+        let fx = -0.022 + i as f32 * 0.009;
+        b.blob([fx, 0.902, 0.056], [0.0040, 0.0065, 0.0030], 3, 4, hb, tooth);
     }
-    b.blob([-0.024, 0.908, 0.042], [0.006, 0.004, 0.004], 3, 4, hb, lip);
-    b.blob([0.024, 0.908, 0.042], [0.006, 0.004, 0.004], 3, 4, hb, lip);
+    b.blob([-0.032, 0.910, 0.044], [0.008, 0.006, 0.005], 3, 4, hb, lip);
+    b.blob([0.032, 0.910, 0.044], [0.008, 0.006, 0.005], 3, 4, hb, lip);
 
-    // Long dark wavy hair: crown plus waves down the back past the waist
-    b.blob([0.0, 0.955, -0.010], [0.070, 0.062, 0.062], 5, 8, hb, hair);
-    b.blob([-0.055, 0.86, -0.04], [0.040, 0.12, 0.035], 5, 7, hb, hair);
-    b.blob([0.055, 0.84, -0.05], [0.038, 0.13, 0.034], 5, 7, Bind(2, 7, 0.25), hair_hi);
-    b.blob([0.0, 0.955, 0.028], [0.040, 0.018, 0.020], 4, 6, hb, hair);
+    // Long dark wavy hair: crown plus waves down the sides past the waist
+    b.blob([0.0, 0.962, -0.016], [0.066, 0.058, 0.058], 5, 8, hb, hair);
+    b.blob([-0.072, 0.78, -0.05], [0.034, 0.20, 0.030], 5, 7, hb, hair);
+    b.blob([0.074, 0.76, -0.055], [0.032, 0.21, 0.028], 5, 7, Bind(2, 7, 0.25), hair_hi);
+    b.blob([0.0, 0.958, 0.030], [0.036, 0.016, 0.016], 4, 6, hb, hair);
     // side-swept fringe
     b.tube(
         &[([0.028, 0.955, 0.030], 0.016, 0.012), ([0.040, 0.910, 0.034], 0.012, 0.010), ([0.034, 0.870, 0.028], 0.006, 0.005)],
@@ -267,38 +267,38 @@ pub fn build_ophelia() -> WarriorMesh {
         let mut pts = Vec::new();
         for i in 0..7 {
             let t = i as f32 / 6.0;
-            let wave = (t * 7.0 + phase).sin() * 0.028;
-            let y = 0.95 - t * 0.62;
-            let zz = -0.045 - t * 0.06 + (t * 5.0 + phase).cos() * 0.012;
-            let xx = sx * (0.028 + t * 0.03) + wave;
-            let r = 0.020 * (1.0 - t * 0.55);
+            let wave = (t * 8.0 + phase).sin() * 0.034;
+            let y = 0.96 - t * 0.78;
+            let zz = -0.055 - t * 0.04 + (t * 6.0 + phase).cos() * 0.016;
+            let xx = sx * (0.046 + t * 0.028) + wave;
+            let r = 0.026 * (1.0 - t * 0.62);
             pts.push(([xx, y, zz], r, r * 0.75));
         }
         b.tube(&pts, 5, x, Bind(2, 7, 0.35), if phase > 1.0 { hair_hi } else { hair });
     }
 
-    // Snake-like trailing cape: long wavy ribbon behind, curling sideways
+    // Snake-like trailing cape: narrow wavy ribbon behind, curling sideways
     let mut cape = Vec::new();
-    for i in 0..9 {
-        let t = i as f32 / 8.0;
-        let y = 0.80 - t * 0.62;
-        let wave = (t * std::f32::consts::TAU * 1.35).sin();
-        let xx = wave * (0.04 + t * 0.10);
-        let zz = -0.05 - t * 0.55;
-        let rx = 0.07 + t * 0.05;
-        let rz = 0.018 + t * 0.01;
-        cape.push(([xx, y.max(0.04), zz], rx, rz));
+    for i in 0..11 {
+        let t = i as f32 / 10.0;
+        let y = 0.78 - t * 0.70;
+        let wave = (t * std::f32::consts::TAU * 1.6).sin();
+        let xx = 0.02 + wave * (0.05 + t * 0.16);
+        let zz = -0.06 - t * 0.72;
+        let rx = 0.034 + t * 0.018;
+        let rz = 0.016 + t * 0.006;
+        cape.push(([xx, y.max(0.03), zz], rx, rz));
     }
-    b.tube(&cape, 8, x, Bind(1, 7, 0.7), cape_o);
+    b.tube(&cape, 7, x, Bind(1, 7, 0.7), cape_o);
     // inner ridge so the trail reads as a second tone
     let mut ridge = Vec::new();
-    for i in 0..8 {
-        let t = i as f32 / 7.0;
-        let y = 0.78 - t * 0.55;
-        let wave = (t * std::f32::consts::TAU * 1.35).sin();
-        ridge.push(([wave * (0.04 + t * 0.10), y.max(0.06), -0.04 - t * 0.50], 0.028, 0.012));
+    for i in 0..10 {
+        let t = i as f32 / 9.0;
+        let y = 0.76 - t * 0.64;
+        let wave = (t * std::f32::consts::TAU * 1.6).sin();
+        ridge.push(([0.02 + wave * (0.05 + t * 0.16), y.max(0.05), -0.05 - t * 0.66], 0.014, 0.010));
     }
-    b.tube(&ridge, 6, x, Bind(1, 7, 0.75), cape_i);
+    b.tube(&ridge, 5, x, Bind(1, 7, 0.75), cape_i);
     // shoulder cape collar
     b.blob([0.0, 0.80, -0.03], [0.10, 0.03, 0.05], 4, 8, rigid(1), cape_o);
 
@@ -319,70 +319,81 @@ pub fn build_ophelia() -> WarriorMesh {
 /// Awakened worm: segmented armored body rising from the ground.
 pub fn build_worm() -> WarriorMesh {
     let mut b = Builder { out: Vec::new() };
-    let hide = pack([0.74, 0.70, 0.60], 0.05);
-    let plate = pack([0.88, 0.84, 0.72], 0.3);
-    let plate_dk = pack([0.42, 0.38, 0.34], 0.25);
-    let belly = pack([0.50, 0.42, 0.40], 0.0);
-    let maw = pack([0.16, 0.02, 0.03], 0.0);
-    let tooth = pack([0.90, 0.86, 0.74], 0.2);
-    let eye = pack([0.95, 0.74, 0.18], 0.5);
+    let hide = pack([0.62, 0.56, 0.46], 0.05);
+    let plate = pack([0.86, 0.82, 0.70], 0.35);
+    let plate_dk = pack([0.28, 0.24, 0.22], 0.3);
+    let belly = pack([0.46, 0.36, 0.34], 0.0);
+    let maw = pack([0.12, 0.02, 0.03], 0.0);
+    let tooth = pack([0.94, 0.90, 0.78], 0.2);
+    let eye = pack([0.98, 0.76, 0.16], 0.5);
     let x = [1.0, 0.0, 0.0];
 
-    // Centerline from tail (rear, low) up to the head.
-    let spine: [(V3, f32, u32); 9] = [
-        ([0.00, 0.04, -0.78], 0.045, 6),
-        ([0.03, 0.08, -0.58], 0.080, 6),
-        ([-0.02, 0.14, -0.40], 0.120, 0),
-        ([0.02, 0.28, -0.26], 0.150, 0),
-        ([0.00, 0.48, -0.14], 0.165, 1),
-        ([0.00, 0.68, -0.02], 0.160, 1),
-        ([0.00, 0.86, 0.08], 0.150, 5),
-        ([0.00, 0.98, 0.18], 0.145, 2),
-        ([0.00, 1.02, 0.30], 0.130, 2),
+    // Tail stays low and short; the neck rises steeply so the head stands up.
+    let spine: [(V3, f32, u32); 10] = [
+        ([0.00, 0.03, -0.62], 0.040, 6),
+        ([0.02, 0.06, -0.46], 0.075, 6),
+        ([-0.02, 0.10, -0.32], 0.110, 0),
+        ([0.01, 0.20, -0.22], 0.140, 0),
+        ([0.00, 0.38, -0.16], 0.155, 1),
+        ([0.00, 0.58, -0.12], 0.150, 1),
+        ([0.00, 0.76, -0.06], 0.142, 5),
+        ([0.00, 0.92, 0.02], 0.136, 5),
+        ([0.00, 1.04, 0.10], 0.145, 2),
+        ([0.00, 1.08, 0.20], 0.150, 2),
     ];
     for i in 0..spine.len() - 1 {
         let (a, ra, ja) = spine[i];
         let (c, rc, _) = spine[i + 1];
         let bind = rigid(ja);
         let col = if i % 2 == 0 { hide } else { belly };
-        b.tube(&[(a, ra, ra * 0.92), (c, rc, rc * 0.92)], 8, x, bind, col);
-        // Segment ring / armor band
+        b.tube(&[(a, ra, ra * 0.90), (c, rc, rc * 0.90)], 9, x, bind, col);
+        // Dark armor band between pale segments
         let mid = mul(add(a, c), 0.5);
         let rr = (ra + rc) * 0.5;
-        b.tube(&[(mid, rr * 1.08, rr * 1.02), (add(mid, [0.0, 0.012, 0.008]), rr * 1.10, rr * 1.04)], 8, x, bind, plate);
+        let band = if i % 2 == 0 { plate } else { plate_dk };
+        b.tube(
+            &[
+                (add(mid, [0.0, -0.018, -0.006]), rr * 1.16, rr * 1.10),
+                (add(mid, [0.0, 0.018, 0.006]), rr * 1.18, rr * 1.12),
+            ],
+            9,
+            x,
+            bind,
+            band,
+        );
     }
 
-    // Rear plates along the back of the rising body
-    for i in 0..6 {
-        let t = i as f32 / 5.0;
-        let y = 0.10 + t * 0.62;
-        let zz = -0.62 + t * 0.62;
-        let bind = rigid(if t < 0.35 { 0 } else if t < 0.7 { 1 } else { 5 });
-        b.blob([0.0, y + 0.06, zz - 0.06], [0.07 - t * 0.01, 0.035, 0.055], 4, 6, bind, plate);
-        b.blob([0.0, y + 0.085, zz - 0.08], [0.045, 0.018, 0.035], 3, 5, bind, plate_dk);
+    // Rear plates stacked along the back of the rising neck
+    for i in 0..7 {
+        let t = i as f32 / 6.0;
+        let y = 0.12 + t * 0.78;
+        let zz = -0.40 + t * 0.28;
+        let bind = rigid(if t < 0.3 { 0 } else if t < 0.65 { 1 } else { 5 });
+        b.blob([0.0, y + 0.02, zz - 0.10], [0.085 - t * 0.012, 0.028, 0.040], 4, 6, bind, plate);
+        b.blob([0.0, y + 0.045, zz - 0.13], [0.050, 0.016, 0.026], 3, 5, bind, plate_dk);
     }
 
-    // Head dome and ringed maw facing forward
+    // Head: bone dome, ringed maw on the front face
     let hb = rigid(2);
-    b.blob([0.0, 1.04, 0.26], [0.16, 0.14, 0.15], 6, 8, hb, plate);
-    b.blob([0.0, 1.10, 0.30], [0.12, 0.045, 0.11], 5, 8, hb, maw);
-    // concentric tooth rings
-    for (ring, rad, n) in [(0usize, 0.078f32, 14usize), (1, 0.052, 10), (2, 0.028, 7)] {
+    b.blob([0.0, 1.06, 0.16], [0.17, 0.15, 0.16], 6, 9, hb, plate);
+    // maw disk facing +z
+    b.blob([0.0, 1.02, 0.30], [0.125, 0.120, 0.035], 5, 10, hb, maw);
+    for (ring, rad, n) in [(0usize, 0.092f32, 16usize), (1, 0.062, 12), (2, 0.034, 8)] {
         for k in 0..n {
-            let a = k as f32 / n as f32 * std::f32::consts::TAU + ring as f32 * 0.2;
-            let (s, c) = a.sin_cos();
-            let base = [c * rad * 1.15, 1.12, 0.30 + s * rad * 1.05];
-            let tip = [c * rad * 0.35, 1.16, 0.30 + s * rad * 0.32];
-            b.claw(base, mul(add(base, tip), 0.5), tip, 0.008, x, hb, tooth, tooth);
+            let a = k as f32 / n as f32 * std::f32::consts::TAU + ring as f32 * 0.18;
+            let (sn, cs) = a.sin_cos();
+            let base = [cs * rad, 1.02 + sn * rad, 0.325];
+            let tip = [cs * rad * 0.28, 1.02 + sn * rad * 0.28, 0.40 - ring as f32 * 0.012];
+            let mid = mul(add(base, tip), 0.5);
+            b.claw(base, mid, tip, 0.011, x, hb, tooth, tooth);
         }
     }
-    b.blob([0.0, 0.86, 0.37], [0.012, 0.010, 0.008], 3, 5, hb, maw);
-    // row of cold eyes on the dome
-    for (ex, ey) in [(-0.07f32, 0.96f32), (-0.035, 0.985), (0.035, 0.985), (0.07, 0.96)] {
-        b.blob([ex, ey, 0.30], [0.014, 0.010, 0.008], 3, 5, hb, eye);
+    // lower jaw plate under the front maw
+    b.blob([0.0, 0.88, 0.30], [0.09, 0.030, 0.055], 4, 7, rigid(7), plate_dk);
+    // row of cold eyes across the brow
+    for (ex, ey) in [(-0.09f32, 1.14f32), (-0.045, 1.165), (0.0, 1.175), (0.045, 1.165), (0.09, 1.14)] {
+        b.blob([ex, ey, 0.26], [0.016, 0.012, 0.010], 3, 5, hb, eye);
     }
-    // lower jaw plate (joint 7) under the maw
-    b.blob([0.0, 0.78, 0.32], [0.07, 0.028, 0.05], 4, 6, rigid(7), plate_dk);
 
     finish(b)
 }
