@@ -1,6 +1,13 @@
 use super::*;
 use crate::skel::{archive_joint_palette, identity_palette, joint_palette, pose_fighter, PoseInput};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UnitLayer {
+    All,
+    BehindInk,
+    Heroes,
+}
+
 impl Renderer {
     /// One hunt pass: the nest + board cells (`units == false`), or the
     /// fighters (`units == true`). Fighters go in a second pass, after the
@@ -13,6 +20,20 @@ impl Renderer {
         w: f32,
         h: f32,
         units: bool,
+    ) {
+        self.draw_board_layer(pass, combat, game, w, h, units, UnitLayer::All);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_board_layer(
+        &self,
+        pass: &mut gpu::RenderCommandEncoder,
+        combat: &CombatState,
+        game: &Game,
+        w: f32,
+        h: f32,
+        units: bool,
+        layer: UnitLayer,
     ) {
         let size = board_size(combat.cols, combat.rows, w, h);
         let pan = Self::pan(game, w, h);
@@ -44,7 +65,7 @@ impl Renderer {
         );
         rc.bind_vertex(0, self.prism.into());
         if units {
-            self.draw_units(&mut rc, combat, game, size, yaw);
+            self.draw_units(&mut rc, combat, game, size, yaw, layer);
             return;
         }
         self.draw_nest(&mut rc, combat, size, yaw);
@@ -113,12 +134,17 @@ impl Renderer {
         game: &Game,
         size: f32,
         yaw: u8,
+        layer: UnitLayer,
     ) {
         let actor = current_unit(combat);
         let t = game.fx.visual_time();
         let hurt = game.fx.hitstop > 0.0 || game.fx.flash > 0.0;
         for u in &combat.units {
             if u.dead {
+                continue;
+            }
+            let hero = u.side == Side::Player;
+            if (layer == UnitLayer::Heroes && !hero) || (layer == UnitLayer::BehindInk && hero) {
                 continue;
             }
             let cell = core_hex(u);
@@ -377,7 +403,8 @@ impl Renderer {
         // Render-only enemy deaths: stagger, split along the cut into two
         // halves, then an ink dissolve into the ground. The rules already
         // removed the unit; this only draws what is left of it.
-        for corpse in &game.fx.corpses {
+        let corpses = if layer == UnitLayer::Heroes { &[][..] } else { &game.fx.corpses[..] };
+        for corpse in corpses {
             let u = combat.units.iter().find(|u| u.id == corpse.id);
             let template_id = corpse.template_id.as_str();
             let mesh_id = crate::yoma::variant_mesh(template_id, &corpse.id);

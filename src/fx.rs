@@ -309,6 +309,30 @@ pub struct InkDrop {
 
 pub const INK_GROUND_LIFE: f32 = 2.4;
 
+/// Diameter of the narrow tail of an airborne ink drop, relative to its head.
+pub const INK_TAIL: f32 = 0.5;
+
+impl InkDrop {
+    /// Airborne drop shape: head diameter and the distance from the head
+    /// center to the tail center, in normalized screen heights.
+    pub fn air_blob(&self) -> (f32, f32) {
+        let u = (self.age / self.flight.max(1e-6)).clamp(0.0, 1.0);
+        let width = self.thick * if self.lands { 1.0 } else { 1.30 };
+        let ends = width * (0.5 + 0.5 * INK_TAIL);
+        // Short, round drops: at most 2.5 head widths from end to end,
+        // rounding further as the drop slows down.
+        let stretch = if self.lands {
+            1.5
+        } else {
+            (1.5 + 12.0 * self.len).min(INK_MAX_LENGTH_RATIO)
+        };
+        let ratio = 1.25 + (stretch - 1.25) * (1.0 - 0.5 * u);
+        (width, (width * ratio - ends).max(0.0))
+    }
+}
+
+pub const INK_MAX_LENGTH_RATIO: f32 = 2.5;
+
 /// Extra height (normalized screen) a killing blow's outcome plate is lifted.
 pub const KILL_PLATE_LIFT: f32 = 0.13;
 /// Seconds the halves take to slide and tilt apart after the stagger.
@@ -1114,7 +1138,7 @@ impl Fx {
                     age: 0.0,
                     flight,
                     life: flight,
-                    len: (0.026 + r0 * 0.030) * scale,
+                    len: (0.010 + r0 * 0.010) * scale,
                     thick: (0.0085 + r1 * 0.0075) * scale,
                     lands: false,
                     dark: i % 3 != 0,
@@ -1648,6 +1672,32 @@ mod death_feel_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn airborne_ink_drops_are_short_and_round() {
+        let mut fx = killed_by(FightClip::Slash, 0.016);
+        let mut seen = 0;
+        for _ in 0..60 {
+            fx.tick(0.025);
+            for d in &fx.ink_drops {
+                if d.lands && d.age >= d.flight {
+                    continue;
+                }
+                let (width, center) = d.air_blob();
+                let total = center + width * 0.5 + width * INK_TAIL * 0.5;
+                assert!(width > 0.0);
+                assert!(total >= width && total <= 2.5 * width + 1e-6,
+                    "drop length {total} for width {width}");
+                // Even an oversized stored length is capped when drawn.
+                let mut long = *d;
+                long.len = 1.0;
+                let (w, c) = long.air_blob();
+                assert!(c + w * 0.5 + w * INK_TAIL * 0.5 <= 3.0 * w + 1e-6);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
     }
 
     #[test]
