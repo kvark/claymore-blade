@@ -35,10 +35,6 @@ pub struct Floater {
     pub kill: bool,
     /// Extra opacity multiplier (kill plates fade with it).
     pub fade: f32,
-    /// Hit-table outcome (MISS / GLANCE / BLOCKED / SOLID), drawn above its defender.
-    pub outcome: bool,
-    /// Defender matched by the renderer on the first frame; presentation only.
-    pub anchor: std::cell::RefCell<Option<String>>,
 }
 
 /// Horizontal plate padding around floater text.
@@ -715,6 +711,7 @@ impl Fx {
     }
 
     /// Discrete hit-table readout: MISS / GLANCE / BLOCKED / SOLID (plated).
+    // TODO(#31): lift the outcome banner above the defender in combat_flow.rs:568–591
     pub fn emit_outcome(&mut self, x: f32, y: f32, kind: &str, dmg: i32) {
         if let Some(at) = self.strike_gate {
             self.deferred.push((at, Deferred::Outcome { x, y, kind: kind.to_string(), dmg }));
@@ -792,8 +789,6 @@ impl Fx {
             plate: true,
             kill,
             fade: 1.0,
-            outcome: true,
-            anchor: Default::default(),
         });
     }
 
@@ -836,8 +831,6 @@ impl Fx {
             plate: false,
             kill: false,
             fade: 1.0,
-            outcome: false,
-            anchor: Default::default(),
         });
     }
 
@@ -877,8 +870,6 @@ impl Fx {
             plate: true,
             kill: false,
             fade: 1.0,
-            outcome: false,
-            anchor: Default::default(),
         });
     }
 
@@ -1286,7 +1277,7 @@ mod tests {
                     assert!(tx >= 0.0 && tx + tw <= 1.0, "{w}x{h} {:?} text {tx}+{tw}", f.text);
                 }
             }
-            let mid = Floater { x: 0.4, y: 0.5, vy: 0.0, life: 1.0, max: 1.0, text: "OK".into(), tint: [1.0; 4], plate: false, kill: false, fade: 1.0, outcome: false, anchor: Default::default() };
+            let mid = Floater { x: 0.4, y: 0.5, vy: 0.0, life: 1.0, max: 1.0, text: "OK".into(), tint: [1.0; 4], plate: false, kill: false, fade: 1.0 };
             assert_eq!(mid.draw_x(), 0.4, "short centred floaters do not move");
         }
         crate::font::set_screen(1280.0, 800.0);
@@ -1754,16 +1745,8 @@ impl Fx {
     /// `id` is at least 25% of `max_hp`, or when that hit was a SOLID crit.
     /// Rises quickly, flickers, then fades.
     pub fn yoki_release(&self, id: &str, max_hp: i32) -> f32 {
-        let thresh = (max_hp.max(1) as f32) * YOKI_BIG_HIT;
         let mut best = 0.0f32;
-        for (hid, dmg, t0, crit) in &self.yoki_hits {
-            if hid != id || (!*crit && (*dmg as f32) + 1e-3 < thresh) {
-                continue;
-            }
-            let age = self.wall - t0;
-            if age < 0.0 || age >= YOKI_LIFE {
-                continue;
-            }
+        for age in self.yoki_ages(id, max_hp) {
             let env = if age < 0.08 {
                 age / 0.08
             } else if age < 0.85 {
@@ -1778,79 +1761,35 @@ impl Fx {
     }
 }
 
-/// Length of the opening eye flare, seconds.
-pub const YOKI_FLARE_TIME: f32 = 0.25;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct YokiEyes {
-    /// Opening flare envelope, 0..1.
-    pub flare: f32,
-    /// Halo opacity; follows the aura as it fades.
-    pub glow: f32,
-}
-
 impl Fx {
-    /// Deterministic eye effect for the latest active yoki release.
-    pub fn yoki_eyes(&self, id: &str, max_hp: i32) -> Option<YokiEyes> {
-        let mut latest: Option<f32> = None;
-        for (hid, dmg, t0, crit) in &self.yoki_hits {
-            if hid != id || (!*crit && (*dmg as f32) + 1e-3 < (max_hp.max(1) as f32) * YOKI_BIG_HIT)
-            {
-                continue;
-            }
+    /// Ages of the active yoki releases triggered by a big hit or a SOLID crit.
+    fn yoki_ages<'a>(&'a self, id: &'a str, max_hp: i32) -> impl Iterator<Item = f32> + 'a {
+        let thresh = (max_hp.max(1) as f32) * YOKI_BIG_HIT;
+        self.yoki_hits.iter().filter_map(move |(hid, dmg, t0, crit)| {
             let age = self.wall - t0;
-            if age >= 0.0 && age < YOKI_LIFE {
-                latest = Some(latest.map_or(age, |a| a.min(age)));
-            }
-        }
-        let age = latest?;
+            (hid == id && (*crit || (*dmg as f32) + 1e-3 >= thresh) && (0.0..YOKI_LIFE).contains(&age)).then_some(age)
+        })
+    }
+
+    /// Deterministic opening flare and steady halo: (flare, glow).
+    pub fn yoki_eyes(&self, id: &str, max_hp: i32) -> Option<(f32, f32)> {
+        let age = self.yoki_ages(id, max_hp).reduce(f32::min)?;
         let flare = if age < 0.06 {
             0.55 + 0.45 * (age / 0.06)
         } else if age < 0.10 {
             1.0
-        } else if age < YOKI_FLARE_TIME {
-            let k = (age - 0.10) / (YOKI_FLARE_TIME - 0.10);
+        } else if age < 0.25 {
+            let k = (age - 0.10) / 0.15;
             1.0 - k * k * (3.0 - 2.0 * k)
         } else {
             0.0
         };
-        let aura = self.yoki_release(id, max_hp);
-        // The steady halo does not pulse; only match the aura's fade envelope.
-        let glow = if age >= 0.85 {
-            let mut fade = 0.0f32;
-            for (hid, dmg, t0, crit) in &self.yoki_hits {
-                if hid != id
-                    || (!*crit && (*dmg as f32) + 1e-3 < (max_hp.max(1) as f32) * YOKI_BIG_HIT)
-                {
-                    continue;
-                }
-                let a = self.wall - t0;
-                if a >= 0.0 && a < YOKI_LIFE {
-                    let e = if a < 0.85 {
-                        1.0
-                    } else {
-                        1.0 - (a - 0.85) / (YOKI_LIFE - 0.85)
-                    };
-                    fade = fade.max(e);
-                }
-            }
-            fade
-        } else if age < 0.08 {
-            (aura / 0.92).clamp(0.0, 1.0).max(flare)
+        let glow = if age < 0.08 {
+            (self.yoki_release(id, max_hp) / 0.92).clamp(0.0, 1.0).max(flare)
         } else {
-            1.0
+            (1.0 - (age - 0.85).max(0.0) / (YOKI_LIFE - 0.85)).min(1.0)
         };
-        Some(YokiEyes {
-            flare,
-            glow: glow.clamp(0.0, 1.0),
-        })
-    }
-
-    /// Whether this unit recently took the given damage (for anchoring banners).
-    pub fn recent_hit_matches(&self, id: &str, damage: i32) -> bool {
-        self.yoki_hits
-            .iter()
-            .any(|(hid, dmg, t0, _)| hid == id && *dmg == damage && self.wall - *t0 < 1.7)
+        Some((flare, glow.clamp(0.0, 1.0)))
     }
 }
 
@@ -1866,18 +1805,15 @@ mod yoki_release_tests {
         fx.note_flinch("clare", [1.0, 0.0], 30);
         fx.wall = 1.06;
         let peak = fx.yoki_eyes("clare", 100).unwrap();
-        assert!((peak.flare - 1.0).abs() < 1e-3);
+        assert!((peak.0 - 1.0).abs() < 1e-3);
         assert_eq!(fx.yoki_eyes("clare", 100), Some(peak));
         assert_eq!(fx.yoki_eyes("miria", 100), None);
         fx.wall = 1.25;
-        let steady = fx.yoki_eyes("clare", 100).unwrap();
-        assert_eq!(steady.flare, 0.0);
-        assert_eq!(steady.glow, 1.0);
+        assert_eq!(fx.yoki_eyes("clare", 100), Some((0.0, 1.0)));
         fx.wall = 2.1;
         let fade = fx.yoki_eyes("clare", 100).unwrap();
-        assert!(fade.glow > 0.0 && fade.glow < 1.0);
-        assert_eq!(fade.flare, 0.0);
-        assert!((fade.glow - (YOKI_LIFE - 1.1) / (YOKI_LIFE - 0.85)).abs() < 1e-3);
+        assert_eq!(fade.0, 0.0);
+        assert!((fade.1 - (YOKI_LIFE - 1.1) / (YOKI_LIFE - 0.85)).abs() < 1e-3);
         fx.wall = 2.41;
         assert_eq!(fx.yoki_eyes("clare", 100), None);
     }
