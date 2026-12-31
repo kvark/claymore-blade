@@ -804,6 +804,98 @@ pub(super) struct RibbonSeg {
     pub enemy: bool,
 }
 
+impl Renderer {
+    /// Clare's yoki eye flare and halo, drawn as unlit screen-space sprites.
+    pub(super) fn draw_yoki_eyes(&self, rc: &mut impl gpu::traits::RenderPipelineEncoder<BufferPiece = gpu::BufferPiece>, game: &Game) {
+        let Some(combat) = game.combat.as_ref().filter(|_| game.mode == Mode::Combat) else { return };
+        let [w, h] = game.ui.screen;
+        let (w, h) = (w.max(1.0), h.max(1.0));
+        for u in &combat.units {
+            if u.dead || u.template_id != "clare" || warrior_for(self, &u.template_id, u.side).is_none() {
+                continue;
+            }
+            let Some((flare, glow)) = game.fx.yoki_eyes(&u.id, u.max_hp) else { continue };
+            let size = board_size(combat.cols, combat.rows, w, h);
+            let zoom = game.view_camera().1;
+            let yaw = game.ui.yaw;
+            let (ox, oy) = camera_origin(combat.cols, combat.rows, size, w, h, Self::pan(game, w, h), zoom, yaw);
+            let cell = core_hex(u);
+            let (mut x, mut z, glide) = glide_world(game, &u.id, cell, size, yaw);
+            let ground_at = |c| combat.terrain.iter().find(|(hx, _)| *hx == c)
+                .map(|(_, tr)| terrain_height(*tr, size).max(0.0)).unwrap_or(0.0);
+            let ground = match glide {
+                Some((from, k)) => ground_at(from) + (ground_at(cell) - ground_at(from)) * k,
+                None => ground_at(cell),
+            };
+            let (clip, clip_u) = game.fx.clip_of_visual(&u.id);
+            if game.fx.hitstop > 0.0 && clip == crate::fx::FightClip::Hurt {
+                let amp = size * 0.045 * if ((game.fx.wall * 90.0) as i32) % 2 == 0 { 1.0 } else { -1.0 };
+                x += amp;
+                z -= amp * 0.6;
+            }
+            if let Some((d, _)) = game.fx.flinch_of(&u.id) {
+                let (dx, dz) = crate::iso::rotate_yaw(d[0], d[1], yaw);
+                x += dx * size;
+                z += dz * size;
+            }
+            let unit_size = size * figure_size(&u.template_id);
+            let acting = current_unit(combat).map(|a| a.id == u.id).unwrap_or(false);
+            let m = crate::warrior::warrior_palette(&PoseInput {
+                x, z, size: unit_size, facing: u.facing, cam_yaw: yaw,
+                time: game.fx.visual_time() + (u.id.bytes().fold(0u32, |a, b| a.wrapping_add(b as u32)) as f32) * 0.07,
+                color: u.color, side: u.side, acting,
+                hurt: (game.fx.hitstop > 0.0 || game.fx.flash > 0.0) && acting,
+                trans: u.trans, clip, clip_u,
+            })[2];
+            let (s, c) = ((u.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
+                + (yaw as f32) * std::f32::consts::FRAC_PI_2 + std::f32::consts::PI).sin_cos();
+            let rot = |lx: f32, lz: f32| (lx * c - lz * s, lx * s + lz * c);
+            let scale = unit_size * WARRIOR_SCALE;
+            // Camera looks from +X/+Z; hide the glints behind her head.
+            let (fx, fz) = rot(-m[0], -m[8]);
+            let visible = (((fx + fz) / (m[0] * m[0] + m[8] * m[8]).sqrt().max(1e-5) + 0.65) / 0.30).clamp(0.0, 1.0);
+            if visible <= 0.0 {
+                continue;
+            }
+            // Eyes in warrior.rs: body [±0.016, HEAD + 0.004, 0.045].
+            let eyes = [-0.016_f32, 0.016].map(|side| {
+                let p = [-0.045, 0.939, side];
+                let q = [0, 1, 2].map(|i| m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2] + m[i * 4 + 3]);
+                let (rx, rz) = rot(q[0], q[2]);
+                let (sx, sy) = world_to_iso(x + rx * scale * WARRIOR_WIDTH, ground + q[1] * scale, z + rz * scale * WARRIOR_WIDTH);
+                [(ox + sx * zoom) / w, (oy + sy * zoom) / h]
+            });
+            let mid = [(eyes[0][0] + eyes[1][0]) * 0.5, (eyes[0][1] + eyes[1][1]) * 0.5];
+            let e = 0.014 * scale * zoom;
+            let fl = flare.sqrt() * visible;
+            let star = "kenney/fx/star.png";
+            let circle = "kenney/fx/circle.png";
+            // Divisors compensate for transparent padding in the sprite textures.
+            let sprites = [
+                (circle, eyes[0], 2.6 + flare, 0.50, [0.20, 0.09, 0.01, 0.55 * glow * visible]),
+                (circle, eyes[1], 2.6 + flare, 0.50, [0.20, 0.09, 0.01, 0.55 * glow * visible]),
+                (star, mid, 2.0 + 4.0 * flare, 0.36, [0.35, 0.15, 0.01, 0.75 * fl]),
+                (circle, eyes[0], 2.0 + 1.4 * flare, 0.50, [1.0, 0.72, 0.12, glow * visible]),
+                (circle, eyes[1], 2.0 + 1.4 * flare, 0.50, [1.0, 0.72, 0.12, glow * visible]),
+                (circle, eyes[0], 1.0, 0.50, [1.0, 0.88, 0.38, glow * visible]),
+                (circle, eyes[1], 1.0, 0.50, [1.0, 0.88, 0.38, glow * visible]),
+                (star, eyes[0], 2.0 + 4.0 * flare, 0.44, [1.0, 0.78, 0.16, fl]),
+                (star, eyes[1], 2.0 + 4.0 * flare, 0.44, [1.0, 0.78, 0.16, fl]),
+                (star, mid, 2.0 + 4.0 * flare, 0.44, [1.0, 0.86, 0.30, fl]),
+            ];
+            for (tex, at, mul, pad, color) in sprites {
+                if color[3] <= 0.0 {
+                    continue;
+                }
+                let d = e * mul / pad;
+                self.blit_toned(rc, self.tex(tex), self.sampler,
+                    [at[0] - d / w * 0.5, at[1] - d / h * 0.5, d / w, d / h],
+                    [0.0, 0.0, 1.0, 1.0], color, [0.0, 0.0, -1.0, 0.0]);
+            }
+        }
+    }
+}
+
 /// Screen-space sword-trail / claw-rake ribbon segments for any fighter
 /// currently sweeping through a Slash or Flash attack clip.
 pub(super) fn swing_ribbons(game: &Game, w: f32, h: f32) -> Vec<RibbonSeg> {

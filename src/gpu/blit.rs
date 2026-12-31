@@ -67,6 +67,7 @@ impl Renderer {
         if game.fx.flash > 0.02 {
             self.rect(rc, [0.0, 0.0, 1.0, 1.0], [0.92, 0.82, 0.72, game.fx.flash * 0.4]);
         }
+        self.draw_yoki_eyes(rc, game);
     }
 
     /// Yoma ink is drawn after the enemies and their corpses and before the

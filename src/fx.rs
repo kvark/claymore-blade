@@ -711,6 +711,7 @@ impl Fx {
     }
 
     /// Discrete hit-table readout: MISS / GLANCE / BLOCKED / SOLID (plated).
+    // TODO(#31): lift the outcome banner above the defender in combat_flow.rs:568–591
     pub fn emit_outcome(&mut self, x: f32, y: f32, kind: &str, dmg: i32) {
         if let Some(at) = self.strike_gate {
             self.deferred.push((at, Deferred::Outcome { x, y, kind: kind.to_string(), dmg }));
@@ -1744,16 +1745,8 @@ impl Fx {
     /// `id` is at least 25% of `max_hp`, or when that hit was a SOLID crit.
     /// Rises quickly, flickers, then fades.
     pub fn yoki_release(&self, id: &str, max_hp: i32) -> f32 {
-        let thresh = (max_hp.max(1) as f32) * YOKI_BIG_HIT;
         let mut best = 0.0f32;
-        for (hid, dmg, t0, crit) in &self.yoki_hits {
-            if hid != id || (!*crit && (*dmg as f32) + 1e-3 < thresh) {
-                continue;
-            }
-            let age = self.wall - t0;
-            if age < 0.0 || age >= YOKI_LIFE {
-                continue;
-            }
+        for age in self.yoki_ages(id, max_hp) {
             let env = if age < 0.08 {
                 age / 0.08
             } else if age < 0.85 {
@@ -1768,9 +1761,62 @@ impl Fx {
     }
 }
 
+impl Fx {
+    /// Ages of the active yoki releases triggered by a big hit or a SOLID crit.
+    fn yoki_ages<'a>(&'a self, id: &'a str, max_hp: i32) -> impl Iterator<Item = f32> + 'a {
+        let thresh = (max_hp.max(1) as f32) * YOKI_BIG_HIT;
+        self.yoki_hits.iter().filter_map(move |(hid, dmg, t0, crit)| {
+            let age = self.wall - t0;
+            (hid == id && (*crit || (*dmg as f32) + 1e-3 >= thresh) && (0.0..YOKI_LIFE).contains(&age)).then_some(age)
+        })
+    }
+
+    /// Deterministic opening flare and steady halo: (flare, glow).
+    pub fn yoki_eyes(&self, id: &str, max_hp: i32) -> Option<(f32, f32)> {
+        let age = self.yoki_ages(id, max_hp).reduce(f32::min)?;
+        let flare = if age < 0.06 {
+            0.55 + 0.45 * (age / 0.06)
+        } else if age < 0.10 {
+            1.0
+        } else if age < 0.25 {
+            let k = (age - 0.10) / 0.15;
+            1.0 - k * k * (3.0 - 2.0 * k)
+        } else {
+            0.0
+        };
+        let glow = if age < 0.08 {
+            (self.yoki_release(id, max_hp) / 0.92).clamp(0.0, 1.0).max(flare)
+        } else {
+            (1.0 - (age - 0.85).max(0.0) / (YOKI_LIFE - 0.85)).min(1.0)
+        };
+        Some((flare, glow.clamp(0.0, 1.0)))
+    }
+}
+
 #[cfg(test)]
 mod yoki_release_tests {
     use super::*;
+
+    #[test]
+    fn yoki_eyes_flare_settle_and_fade_with_the_release() {
+        let mut fx = Fx::default();
+        assert_eq!(fx.yoki_eyes("clare", 100), None);
+        fx.wall = 1.0;
+        fx.note_flinch("clare", [1.0, 0.0], 30);
+        fx.wall = 1.06;
+        let peak = fx.yoki_eyes("clare", 100).unwrap();
+        assert!((peak.0 - 1.0).abs() < 1e-3);
+        assert_eq!(fx.yoki_eyes("clare", 100), Some(peak));
+        assert_eq!(fx.yoki_eyes("miria", 100), None);
+        fx.wall = 1.25;
+        assert_eq!(fx.yoki_eyes("clare", 100), Some((0.0, 1.0)));
+        fx.wall = 2.1;
+        let fade = fx.yoki_eyes("clare", 100).unwrap();
+        assert_eq!(fade.0, 0.0);
+        assert!((fade.1 - (YOKI_LIFE - 1.1) / (YOKI_LIFE - 0.85)).abs() < 1e-3);
+        fx.wall = 2.41;
+        assert_eq!(fx.yoki_eyes("clare", 100), None);
+    }
 
     #[test]
     fn yoki_release_needs_a_big_hit_or_a_crit_and_fades() {
