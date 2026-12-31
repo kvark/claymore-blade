@@ -13,7 +13,7 @@ use crate::hud;
 impl Game {
     pub fn hover_hex(&mut self, nx: f32, ny: f32, screen: [f32; 2]) {
         self.ui.screen = screen;
-        if self.mode != Mode::Combat || ny > hud::combat_bar().wait.y {
+        if self.mode != Mode::Combat || self.ui.skills_open || ny > hud::combat_bar().wait.y {
             self.ui.hover = None;
             return;
         }
@@ -55,6 +55,7 @@ impl Game {
     }
 
     pub fn preview_zone(&self) -> Vec<Axial> {
+        if self.ui.skills_open { return Vec::new(); }
         let Some(combat) = self.combat.as_ref() else {
             return vec![];
         };
@@ -98,7 +99,11 @@ impl Game {
                     audio::play("close");
                     match self.mode {
                         Mode::Combat => {
-                            if self.esc_arm > 0.0 {
+                            if self.ui.skills_open {
+                                self.ui.skills_open = false;
+                            } else if self.ui.selected_skill.take().is_some() {
+                                self.esc_arm = 0.0;
+                            } else if self.esc_arm > 0.0 {
                                 self.mode = Mode::World;
                                 self.combat = None;
                                 self.esc_arm = 0.0;
@@ -163,6 +168,7 @@ impl Game {
                         self.select_skill("guard");
                     }
                 }
+                winit::keyboard::KeyCode::KeyK => self.toggle_skill_menu(),
                 winit::keyboard::KeyCode::KeyT => {
                     if self.mode == Mode::Combat {
                         self.combat_act(PlayerAction::Raise);
