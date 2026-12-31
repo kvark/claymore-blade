@@ -754,7 +754,8 @@ fn apply_anticipation(out: &mut [[f32; 12]; JOINTS], p: &PoseInput, piv: &[V3; J
     match p.clip {
         FightClip::Slash => {
             // Big two-handed wind-up: claymore high behind the shoulder, weight back.
-            let w = crate::skel::slash_windup(u);
+            let c = crate::skel::SLASH_CONTACT_U;
+            let w = antic_weight(u, c * 0.65, c, c + 0.16);
             if w <= 0.001 {
                 return;
             }
@@ -783,7 +784,7 @@ fn apply_anticipation(out: &mut [[f32; 12]; JOINTS], p: &PoseInput, piv: &[V3; J
         }
         FightClip::Flash => {
             // Low crouch, blade drawn back at the hip, then release into the strike.
-            let w = antic_weight(u, 0.10, 0.22, 0.40);
+            let w = antic_weight(u, 0.06, 0.20, 0.40);
             if w <= 0.001 {
                 return;
             }

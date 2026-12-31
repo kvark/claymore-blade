@@ -489,7 +489,7 @@ fn surface(v: VSOut) -> vec4<f32> {
         if (v.mat.w < 0.5) {
             let flick = 0.78 + 0.22 * sin(v.rel.w * 15.0);
             let a = clamp(v.rim.w, 0.0, 1.0);
-            return vec4<f32>(vec3<f32>(0.78, 0.53, 0.16) * flick * a, 1.0);
+            return vec4<f32>(vec3<f32>(0.90, 0.62, 0.18) * flick * (0.15 + 0.85 * a) * min(a * 4.0, 1.0), 1.0);
         }
         return vec4<f32>(INK, 1.0);
     }

@@ -227,7 +227,7 @@ impl Renderer {
                 let hull = nest::ink_hull_px(locals, nest::hull_px(&u.template_id, u.side));
                 if yoki > 0.001 {
                     let flick = 0.85 + 0.15 * (game.fx.wall * 14.0).sin();
-                    let mut aura = nest::ink_hull_px(locals, 1.3 + 3.6 * yoki * flick);
+                    let mut aura = nest::ink_hull_px(locals, 1.3 + 4.8 * yoki * flick);
                     // Sit behind the body so only a faint rim survives.
                     aura.mat[2] = 0.02;
                     aura.mat[3] = 0.2;
