@@ -411,6 +411,8 @@ pub struct Fx {
     flinches: Vec<Flinch>,
     last_swing: Option<Swing>,
     pub ink_drops: Vec<InkDrop>,
+    /// Recent defender hits, used to start Clare's yoki release.
+    yoki_hits: Vec<(String, i32, f32, bool)>,
 }
 
 impl Default for Fx {
@@ -441,6 +443,7 @@ impl Default for Fx {
             flinches: Vec::new(),
             last_swing: None,
             ink_drops: Vec::new(),
+            yoki_hits: Vec::new(),
         }
     }
 }
@@ -749,6 +752,18 @@ impl Fx {
             _ => return,
         };
         // Keep the kill flag from this same beat's death event.
+        // SOLID is the crit tier. The outcome has no defender id, so match it
+        // to the latest flinch with the same damage from this beat.
+        if matches!(kind, "solid" | "hit" | "death") && dmg > 0 {
+            if let Some(hit) = self
+                .yoki_hits
+                .iter_mut()
+                .rev()
+                .find(|(_, hd, t0, _)| *hd == dmg && (self.wall - *t0).abs() < 0.8)
+            {
+                hit.3 = true;
+            }
+        }
         let kill = kind == "death"
             || self.splash.is_some_and(|s| s.kill && s.life >= SPLASH_LIFE - 1e-4);
         if matches!(kind, "solid" | "hit" | "death") {
@@ -969,6 +984,7 @@ impl Fx {
         self.flinches.clear();
         self.last_swing = None;
         self.ink_drops.clear();
+        self.yoki_hits.clear();
     }
 
     /// Spot enemies that just died and start their render-only death.
@@ -1030,6 +1046,10 @@ impl Fx {
             .last_swing
             .filter(|s| self.time - s.t0 <= s.dur + STRIKE_WINDUP);
         self.flinches.push(Flinch { id: id.to_string(), dir, amp, t0: self.wall, swing });
+        // Keep earlier hits until they expire so a small follow-up hit does not
+        // cut short an active release.
+        self.yoki_hits.retain(|(_, _, t0, _)| self.wall - *t0 < YOKI_LIFE);
+        self.yoki_hits.push((id.to_string(), dmg.max(0), self.wall, false));
     }
 
     /// Current flinch offset (world XZ, unyawed) and lean amount for a unit.
@@ -1712,5 +1732,76 @@ mod death_feel_tests {
         }
         assert!(seen_air && seen_landed);
         assert!(fx.ink_drops.is_empty());
+    }
+}
+
+/// Yoki release length, seconds. A big hit is at least 25% of max HP, or a SOLID crit.
+pub const YOKI_LIFE: f32 = 1.4;
+pub const YOKI_BIG_HIT: f32 = 0.25;
+
+impl Fx {
+    /// Strength of Clare's yoki release, 0..1. Triggers when a recorded hit on
+    /// `id` is at least 25% of `max_hp`, or when that hit was a SOLID crit.
+    /// Rises quickly, flickers, then fades.
+    pub fn yoki_release(&self, id: &str, max_hp: i32) -> f32 {
+        let thresh = (max_hp.max(1) as f32) * YOKI_BIG_HIT;
+        let mut best = 0.0f32;
+        for (hid, dmg, t0, crit) in &self.yoki_hits {
+            if hid != id || (!*crit && (*dmg as f32) + 1e-3 < thresh) {
+                continue;
+            }
+            let age = self.wall - t0;
+            if age < 0.0 || age >= YOKI_LIFE {
+                continue;
+            }
+            let env = if age < 0.08 {
+                age / 0.08
+            } else if age < 0.85 {
+                1.0
+            } else {
+                1.0 - (age - 0.85) / (YOKI_LIFE - 0.85)
+            };
+            let flick = 0.82 + 0.18 * (age * 17.0).sin();
+            best = best.max((env * flick).clamp(0.0, 1.0));
+        }
+        best
+    }
+}
+
+#[cfg(test)]
+mod yoki_release_tests {
+    use super::*;
+
+    #[test]
+    fn yoki_release_needs_a_big_hit_or_a_crit_and_fades() {
+        let mut fx = Fx::default();
+        fx.wall = 1.0;
+        fx.note_flinch("clare", [1.0, 0.0], 24);
+        fx.emit_outcome(0.5, 0.5, "glance", 24);
+        fx.wall = 1.3;
+        assert_eq!(fx.yoki_release("clare", 100), 0.0);
+
+        fx.wall = 2.0;
+        fx.note_flinch("clare", [1.0, 0.0], 25);
+        assert_eq!(fx.yoki_release("clare", 100), 0.0);
+        fx.wall = 2.4;
+        let peak = fx.yoki_release("clare", 100);
+        assert!(peak > 0.8);
+        assert_eq!(fx.yoki_release("miria", 100), 0.0);
+        fx.note_flinch("clare", [1.0, 0.0], 3);
+        assert!((fx.yoki_release("clare", 100) - peak).abs() < 1e-5);
+        fx.wall = 3.2;
+        let fade = fx.yoki_release("clare", 100);
+        assert!(fade > 0.0 && fade < peak);
+        fx.wall = 3.4;
+        assert_eq!(fx.yoki_release("clare", 100), 0.0);
+
+        fx.wall = 4.0;
+        fx.note_flinch("clare", [1.0, 0.0], 10);
+        fx.emit_outcome(0.5, 0.5, "solid", 10);
+        fx.wall = 4.3;
+        assert!(fx.yoki_release("clare", 100) > 0.8);
+        fx.forget_units();
+        assert_eq!(fx.yoki_release("clare", 100), 0.0);
     }
 }

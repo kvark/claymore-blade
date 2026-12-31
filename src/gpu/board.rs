@@ -205,10 +205,15 @@ impl Renderer {
                     clip_u,
                 };
                 let [cr, cg, cb] = WARRIOR_TINT;
+                let yoki = if u.template_id == "clare" {
+                    game.fx.yoki_release(&u.id, u.max_hp)
+                } else {
+                    0.0
+                };
                 let locals = HuntLocal {
                     world: [x, ground, z, scale * WARRIOR_WIDTH],
                     color: [cr, cg, cb, scale],
-                    pose: [face.cos(), face.sin(), 0.0, 0.0],
+                    pose: [face.cos(), face.sin(), 0.0, if yoki > 0.001 { -yoki } else { 0.0 }],
                     rim: [body.rim[0], body.rim[1], body.rim[2], body.rim[3].min(WARRIOR_RIM_MAX)],
                     mat: [0.0, 0.0, WARRIOR_KEEP_ALBEDO, 0.0],
                     joints: crate::warrior::warrior_palette(&pose_in),
@@ -220,6 +225,16 @@ impl Renderer {
                 };
                 rc.bind_vertex(0, w.buf.into());
                 let hull = nest::ink_hull_px(locals, nest::hull_px(&u.template_id, u.side));
+                if yoki > 0.001 {
+                    let flick = 0.85 + 0.15 * (game.fx.wall * 14.0).sin();
+                    let mut aura = nest::ink_hull_px(locals, 1.3 + 3.6 * yoki * flick);
+                    // Sit behind the body so only a faint rim survives.
+                    aura.mat[2] = 0.02;
+                    aura.mat[3] = 0.2;
+                    aura.rim = [0.95, 0.68, 0.18, yoki];
+                    rc.bind(1, &HuntDraw { locals: aura });
+                    rc.draw(first, count, 0, 1);
+                }
                 for locals in [locals, hull] {
                     rc.bind(1, &HuntDraw { locals });
                     rc.draw(first, count, 0, 1);
