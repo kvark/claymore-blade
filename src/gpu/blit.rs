@@ -14,6 +14,66 @@ impl Renderer {
             self.draw_streak(rc, seg.p0, seg.p1, seg.width * 1.45, aspect, outer);
             self.draw_streak(rc, seg.p0, seg.p1, seg.width * 0.75, aspect, core);
         }
+        // Yoma ink: landed splats first, then airborne drops. A bright violet
+        // edge keeps the purple-black ink readable against dark tiles.
+        if game.mode == crate::game::Mode::Combat {
+            let dot = self.tex("kenney/fx/circle.png");
+            for pass in 0..2 {
+                for d in &game.fx.ink_drops {
+                    let landed = d.lands && d.age >= d.flight;
+                    if landed != (pass == 0) {
+                        continue;
+                    }
+                    let base = game.hex_screen(d.hex);
+                    if landed {
+                        let rest = d.life - d.age;
+                        let a = (rest / 0.6).clamp(0.0, 1.0);
+                        let x = base[0] + d.end[0];
+                        let y = base[1] + d.end[1];
+                        let t = d.thick * 1.35;
+                        // Flattened into the tile plane.
+                        let mut splat = |ox: f32, oy: f32, k: f32, col: [f32; 4]| {
+                            let wdt = t * k * 1.9 * aspect;
+                            let hgt = t * k * 0.85;
+                            self.blit(rc, dot, [x + ox - wdt * 0.5, y + oy - hgt * 0.5, wdt, hgt], col);
+                        };
+                        splat(0.0, 0.0, 1.20, [0.57, 0.12, 0.79, 0.90 * a]);
+                        splat(0.0, 0.0, 1.0, [0.045, 0.001, 0.085, a]);
+                        splat(t * aspect * 1.35, -t * 0.12, 0.42, [0.10, 0.003, 0.18, a]);
+                        splat(-t * aspect * 1.15, t * 0.15, 0.32, [0.045, 0.001, 0.085, a]);
+                    } else {
+                        let at = |age: f32| -> [f32; 2] {
+                            let u = (age / d.flight).clamp(0.0, 1.0);
+                            let e = if d.lands { u } else { crate::fx::ease_out(u) };
+                            [
+                                base[0] + d.start[0] + (d.end[0] - d.start[0]) * e,
+                                base[1] + d.start[1] + (d.end[1] - d.start[1]) * e
+                                    - d.arc * 4.0 * u * (1.0 - u),
+                            ]
+                        };
+                        let p = at(d.age);
+                        let q = at(d.age + 0.015);
+                        let mut dx = (q[0] - p[0]) / aspect;
+                        let mut dy = q[1] - p[1];
+                        let l = (dx * dx + dy * dy).sqrt();
+                        if l < 1e-6 {
+                            dx = 0.0;
+                            dy = 1.0;
+                        } else {
+                            dx /= l;
+                            dy /= l;
+                        }
+                        let u = (d.age / d.flight).clamp(0.0, 1.0);
+                        let a = if d.lands { 1.0 } else { ((1.0 - u) / 0.35).clamp(0.0, 1.0) };
+                        let len = if d.lands { d.thick * 1.1 } else { d.len * (1.0 - 0.45 * u) };
+                        let tail = [p[0] - dx * len * aspect, p[1] - dy * len];
+                        self.draw_streak(rc, tail, p, d.thick + 0.0035, aspect, [0.65, 0.16, 0.88, 0.92 * a]);
+                        let core = if d.dark { [0.050, 0.001, 0.095, a] } else { [0.14, 0.004, 0.26, a] };
+                        self.draw_streak(rc, tail, p, d.thick, aspect, core);
+                    }
+                }
+            }
+        }
         // Directional blood & gothic-ink spray bursts on impact.
         for s in &game.fx.sprays {
             let a = (s.life / s.max).clamp(0.0, 1.0);

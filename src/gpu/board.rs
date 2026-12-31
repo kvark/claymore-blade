@@ -459,9 +459,13 @@ impl Renderer {
                     half.pose[2] = dp.apart;
                     half.pose[3] = side_w - dp.dissolve;
                     half.mat[3] = packed;
+                    let t = corpse.cut_tangent;
+                    let (tx, tz) = crate::iso::rotate_yaw(t[0], t[2], yaw);
+                    half.rim = [tx, t[1], tz, -1.0];
                     let mut hull = nest::ink_hull_px(half, nest::hull_px(template_id, Side::Enemy));
-                    // The hull helper resets mat.w; the cut angle and fall live there.
+                    // The hull helper resets mat.w and rim; carry the same cut over.
                     hull.mat[3] = packed;
+                    hull.rim = half.rim;
                     for locals in [half, hull] {
                         rc.bind(1, &HuntDraw { locals });
                         rc.draw(first, count, 0, 1);
@@ -778,10 +782,8 @@ pub(super) fn swing_ribbons(game: &Game, w: f32, h: f32) -> Vec<RibbonSeg> {
         let (clip, u_raw) = game.fx.clip_of_visual(&u.id);
         let (head, tail, fade) = match clip {
             crate::fx::FightClip::Slash => {
-                let c = crate::skel::SLASH_CONTACT_U;
                 // Enemy claw ribbon fires on the strike, not the early telegraph coil.
-                let s0 = if u.side == Side::Enemy { c } else { (c - 0.05).max(0.0) };
-                let s1 = (c + 0.44).min(1.0);
+                let (s0, s1) = crate::fx::slash_trail_window(u.side == Side::Enemy);
                 if u_raw < s0 || u_raw > s1 {
                     continue;
                 }
@@ -822,15 +824,12 @@ pub(super) fn swing_ribbons(game: &Game, w: f32, h: f32) -> Vec<RibbonSeg> {
         let (right_x, right_z) = (-fwd_z, fwd_x);
         let enemy = u.side == Side::Enemy;
         let unit_size = size * figure_size(&u.template_id);
-        let reach = unit_size * if enemy { 1.75 } else { 1.95 };
+        let reach = unit_size * crate::fx::trail_reach(enemy);
         let base_y = ground + unit_size * if enemy { 1.05 } else { 1.10 };
 
         let project = |s: f32, radial_mul: f32, y_off: f32| -> [f32; 2] {
-            let ang = -1.35 + s * 2.60;
-            let r = reach * radial_mul;
-            let fwd = ang.cos() * r;
-            let side = -ang.sin() * r * 0.85;
-            let lift = (0.55 - s * 0.85) * unit_size * 0.95 + y_off;
+            let [fwd, _, side] = crate::fx::trail_point(s, reach * radial_mul);
+            let lift = crate::fx::trail_point(s, reach * radial_mul)[1] * unit_size + y_off;
             let px = wx + fwd_x * fwd + right_x * side;
             let pz = wz + fwd_z * fwd + right_z * side;
             let (sx, sy) = world_to_iso(px, base_y + lift, pz);

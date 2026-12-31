@@ -202,8 +202,112 @@ pub struct Corpse {
     /// Unyawed world XZ direction the killer swung toward (unit length).
     /// The cut plane of the final swing is built from its trail direction.
     pub cut: [f32; 2],
+    /// Unyawed world direction of the killing swing's trail at impact.
+    pub cut_tangent: [f32; 3],
+    pending_swing: Option<Swing>,
     seam_done: bool,
 }
+
+/// An attack whose trail determines the cut if it kills.
+#[derive(Clone, Copy, Debug)]
+struct Swing {
+    clip: FightClip,
+    t0: f32,
+    dur: f32,
+    impact: f32,
+    enemy: bool,
+}
+
+/// Trail window (start, end) in clip progress for a Slash.
+pub fn slash_trail_window(enemy: bool) -> (f32, f32) {
+    let c = crate::skel::SLASH_CONTACT_U;
+    let s0 = if enemy { c } else { (c - 0.05).max(0.0) };
+    (s0, (c + 0.44).min(1.0))
+}
+
+/// Position along the trail at the leading edge of a swing.
+pub fn trail_head(clip: FightClip, u: f32, enemy: bool) -> f32 {
+    match clip {
+        FightClip::Slash => {
+            let (s0, s1) = slash_trail_window(enemy);
+            let p = ((u - s0) / (s1 - s0)).clamp(0.0, 1.0);
+            ease_out((p * 1.55).min(1.0))
+        }
+        FightClip::Flash => {
+            let p = (u / 0.75).clamp(0.0, 1.0);
+            ease_out((p * 1.8).min(1.0))
+        }
+        _ => 0.0,
+    }
+}
+
+pub fn trail_reach(enemy: bool) -> f32 {
+    if enemy { 1.75 } else { 1.95 }
+}
+
+/// Trail point in the attacker's frame: [forward, up, right], per unit size.
+pub fn trail_point(s: f32, reach: f32) -> [f32; 3] {
+    let ang = -1.35 + s * 2.60;
+    [ang.cos() * reach, (0.55 - s * 0.85) * 0.95, -ang.sin() * reach * 0.85]
+}
+
+/// Derivative of the trail at s: [forward, up, right].
+pub fn trail_tangent(s: f32, enemy: bool) -> [f32; 3] {
+    let ang = -1.35 + s * 2.60;
+    let r = trail_reach(enemy);
+    [-ang.sin() * 2.60 * r, -0.85 * 0.95, -ang.cos() * 2.60 * r * 0.85]
+}
+
+/// World-space unit tangent at the leading edge of a swing.
+pub fn swing_world_tangent(clip: FightClip, u: f32, enemy: bool, dir: [f32; 2]) -> [f32; 3] {
+    tangent_to_world(trail_tangent(trail_head(clip, u, enemy), enemy), dir)
+}
+
+fn tangent_to_world(t: [f32; 3], dir: [f32; 2]) -> [f32; 3] {
+    // Trail right = (-fwd.z, fwd.x).
+    let x = dir[0] * t[0] - dir[1] * t[2];
+    let y = t[1];
+    let z = dir[1] * t[0] + dir[0] * t[2];
+    let l = (x * x + y * y + z * z).sqrt().max(1e-6);
+    [x / l, y / l, z / l]
+}
+
+fn default_cut_tangent(dir: [f32; 2]) -> [f32; 3] {
+    tangent_to_world(trail_tangent(0.5, false), dir)
+}
+
+impl Corpse {
+    fn resolve_cut(&mut self, now: f32) {
+        if let Some(sw) = self.pending_swing {
+            if now + 1e-6 >= sw.impact {
+                // Sample the swing's own clock at its contact moment, so the
+                // cut does not depend on how far a frame overshoots it.
+                let u = ((sw.impact - sw.t0) / sw.dur).clamp(0.0, 1.0);
+                self.cut_tangent = swing_world_tangent(sw.clip, u, sw.enemy, self.cut);
+                self.pending_swing = None;
+            }
+        }
+    }
+}
+
+/// Yoma ink droplet: airborne spray, or a drop that lands on the tiles.
+#[derive(Clone, Copy, Debug)]
+pub struct InkDrop {
+    pub hex: Axial,
+    /// Offset from the corpse's tile, normalized screen coordinates.
+    pub start: [f32; 2],
+    pub end: [f32; 2],
+    pub age: f32,
+    pub flight: f32,
+    pub life: f32,
+    pub len: f32,
+    pub thick: f32,
+    pub lands: bool,
+    pub dark: bool,
+    pub arc: f32,
+}
+
+pub const INK_GROUND_LIFE: f32 = 2.4;
 
 /// Extra height (normalized screen) a killing blow's outcome plate is lifted.
 pub const KILL_PLATE_LIFT: f32 = 0.13;
@@ -247,6 +351,7 @@ pub struct Flinch {
     /// Peak offset in world units.
     pub amp: f32,
     pub t0: f32,
+    swing: Option<Swing>,
 }
 
 pub const FLINCH_TIME: f32 = 0.46;
@@ -280,6 +385,8 @@ pub struct Fx {
     live_enemies: Vec<(String, String, Axial, i32)>,
     pub corpses: Vec<Corpse>,
     flinches: Vec<Flinch>,
+    last_swing: Option<Swing>,
+    pub ink_drops: Vec<InkDrop>,
 }
 
 impl Default for Fx {
@@ -308,6 +415,8 @@ impl Default for Fx {
             live_enemies: Vec::new(),
             corpses: Vec::new(),
             flinches: Vec::new(),
+            last_swing: None,
+            ink_drops: Vec::new(),
         }
     }
 }
@@ -344,19 +453,26 @@ impl Fx {
                 }
             }
         }
+        for c in &mut self.corpses {
+            c.resolve_cut(self.time);
+        }
         let wall = self.wall;
         let mut bursts = Vec::new();
-        // Short dark-red spray at the seam as the halves start to part.
+        // Purple-black yoma ink bursting from the seam as the halves part.
         let mut seams = Vec::new();
         for c in &mut self.corpses {
             if !c.seam_done && wall - c.t0 >= DEATH_STAGGER {
                 c.seam_done = true;
-                seams.push(c.screen);
+                seams.push((c.hex, c.cut));
             }
         }
-        for [x, y] in seams {
-            self.emit_seam_spray(x, y - 0.03);
+        for (hex, dir) in seams {
+            self.emit_seam_spray(hex, dir);
         }
+        for d in &mut self.ink_drops {
+            d.age += dt;
+        }
+        self.ink_drops.retain(|d| d.age < d.life);
         // Kill plates fade out as the stagger begins.
         let stagger_started = self.corpses.iter().any(|c| wall - c.t0 > 0.02);
         if stagger_started {
@@ -369,11 +485,15 @@ impl Fx {
         for c in &mut self.corpses {
             if !c.burst_done && wall - c.t0 >= DEATH_STAGGER + DEATH_APART + DEATH_SPLIT * 0.6 {
                 c.burst_done = true;
-                bursts.push(c.screen);
+                bursts.push((c.screen, c.hex, c.cut, matches!(c.template_id.as_str(), "yoma" | "yoma_stretch")));
             }
         }
-        for [x, y] in bursts {
-            self.emit_blood_ink_spray(x, y - 0.03, 30, true);
+        for ([x, y], hex, dir, yoma) in bursts {
+            if yoma {
+                self.emit_yoma_ink(hex, dir, 10, 0, 0.75);
+            } else {
+                self.emit_blood_ink_spray(x, y - 0.03, 30, true);
+            }
             self.emit_dust(x, y + 0.02);
         }
         self.corpses.retain(|c| wall - c.t0 < DEATH_TOTAL);
@@ -771,6 +891,24 @@ impl Fx {
                     self.clips.play(unit, clip, self.time);
                     self.strike_gate = Some(self.time + STRIKE_WINDUP);
                 }
+                let t0 = if replay { self.time - STRIKE_WINDUP } else { self.time };
+                self.last_swing = Some(Swing {
+                    clip,
+                    t0,
+                    dur: clip.duration(),
+                    impact: t0 + STRIKE_WINDUP,
+                    enemy: self.live_enemies.iter().any(|e| e.0 == unit),
+                });
+            }
+            FightClip::Flash => {
+                self.clips.play(unit, clip, self.time);
+                self.last_swing = Some(Swing {
+                    clip,
+                    t0: self.time,
+                    dur: clip.duration(),
+                    impact: self.time,
+                    enemy: self.live_enemies.iter().any(|e| e.0 == unit),
+                });
             }
             FightClip::Hurt if self.strike_gate.is_some() => {
                 let at = self.strike_gate.unwrap_or(self.time);
@@ -805,6 +943,8 @@ impl Fx {
         self.live_enemies.clear();
         self.corpses.clear();
         self.flinches.clear();
+        self.last_swing = None;
+        self.ink_drops.clear();
     }
 
     /// Spot enemies that just died and start their render-only death.
@@ -825,7 +965,9 @@ impl Fx {
             if let Some((_, t, h, f)) = self.live_enemies.iter().find(|e| e.0 == id) {
                 if !self.corpses.iter().any(|c| c.id == id) {
                     let screen = [0.5, 0.5];
-                    self.corpses.push(Corpse {
+                    let flinch = self.flinches.iter().find(|f| f.id == id);
+                    let cut = flinch.map(|f| f.dir).unwrap_or([0.0, 1.0]);
+                    let mut corpse = Corpse {
                         id: id.to_string(),
                         template_id: t.clone(),
                         hex: *h,
@@ -833,14 +975,13 @@ impl Fx {
                         t0: self.wall,
                         screen,
                         burst_done: false,
-                        cut: self
-                            .flinches
-                            .iter()
-                            .find(|f| f.id == id)
-                            .map(|f| f.dir)
-                            .unwrap_or([0.0, 1.0]),
+                        cut,
+                        cut_tangent: default_cut_tangent(cut),
+                        pending_swing: flinch.and_then(|f| f.swing),
                         seam_done: false,
-                    });
+                    };
+                    corpse.resolve_cut(self.time);
+                    self.corpses.push(corpse);
                 }
             }
         }
@@ -861,7 +1002,10 @@ impl Fx {
         let dir = if l > 1e-4 { [dir[0] / l, dir[1] / l] } else { [0.0, -1.0] };
         let amp = 0.12 + 0.30 * (dmg.max(0) as f32 / 24.0).min(1.0);
         self.flinches.retain(|f| f.id != id);
-        self.flinches.push(Flinch { id: id.to_string(), dir, amp, t0: self.wall });
+        let swing = self
+            .last_swing
+            .filter(|s| self.time - s.t0 <= s.dur + STRIKE_WINDUP);
+        self.flinches.push(Flinch { id: id.to_string(), dir, amp, t0: self.wall, swing });
     }
 
     /// Current flinch offset (world XZ, unyawed) and lean amount for a unit.
@@ -926,24 +1070,62 @@ impl Fx {
         self.wipe = WIPE_TIME;
     }
 
-    /// Short dark-red spray welling out of the cut seam as the halves part.
-    pub fn emit_seam_spray(&mut self, x: f32, y: f32) {
-        for i in 0..18 {
+    /// Purple-black ink welling out of the cut seam as the halves part.
+    pub fn emit_seam_spray(&mut self, hex: Axial, dir: [f32; 2]) {
+        self.emit_yoma_ink(hex, dir, 22, 7, 1.0);
+    }
+
+    fn emit_yoma_ink(&mut self, hex: Axial, dir: [f32; 2], count: usize, landing: usize, scale: f32) {
+        for i in 0..count + landing {
             let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let ang = -std::f32::consts::FRAC_PI_2 + side * (0.4 + self.rng.next_f32() * 0.9);
-            let spd = 0.10 + self.rng.next_f32() * 0.22;
-            let max = 0.26 + self.rng.next_f32() * 0.16;
-            self.sprays.push(Spray {
-                x: x + (self.rng.next_f32() - 0.5) * 0.02,
-                y: y + (self.rng.next_f32() - 0.5) * 0.03,
-                vx: ang.cos() * spd,
-                vy: ang.sin() * spd * 0.6 + 0.04,
-                life: max,
-                max,
-                len: 0.016 + self.rng.next_f32() * 0.02,
-                thick: 0.0045,
-                tint: if i % 3 == 0 { [0.05, 0.01, 0.015, 0.95] } else { [0.36, 0.02, 0.03, 0.95] },
-            });
+            let r0 = self.rng.next_f32();
+            let r1 = self.rng.next_f32();
+            let r2 = self.rng.next_f32();
+            let start = [(r2 - 0.5) * 0.018, -0.035 + (r0 - 0.5) * 0.018];
+            let lands = i >= count;
+            let drop = if lands {
+                let k = (i - count) as f32;
+                // Spread the landing spots around the front and sides of the tile.
+                let spread = if landing > 1 { k / (landing - 1) as f32 } else { 0.5 };
+                let ang = 0.12 + spread * (std::f32::consts::PI - 0.24) + (r0 - 0.5) * 0.18;
+                let reach = 0.055 + r1 * 0.045;
+                let flight = 0.25 + r2 * 0.25;
+                InkDrop {
+                    hex,
+                    start,
+                    end: [ang.cos() * reach * 1.25 + dir[0] * 0.008, 0.012 + ang.sin() * reach * 0.65],
+                    age: 0.0,
+                    flight,
+                    life: flight + INK_GROUND_LIFE,
+                    len: 0.022,
+                    thick: 0.010 + r0 * 0.009,
+                    lands: true,
+                    dark: i % 3 != 1,
+                    arc: 0.035 + r1 * 0.045,
+                }
+            } else {
+                let ang = -std::f32::consts::FRAC_PI_2 + side * (0.35 + r0 * 1.25);
+                let reach = (0.045 + r1 * 0.085) * scale;
+                let flight = 0.42 + r2 * 0.28;
+                InkDrop {
+                    hex,
+                    start,
+                    end: [start[0] + ang.cos() * reach * 0.85, start[1] + ang.sin() * reach * 0.72 + 0.035],
+                    age: 0.0,
+                    flight,
+                    life: flight,
+                    len: (0.026 + r0 * 0.030) * scale,
+                    thick: (0.0085 + r1 * 0.0075) * scale,
+                    lands: false,
+                    dark: i % 3 != 0,
+                    arc: 0.012 + r2 * 0.018,
+                }
+            };
+            self.ink_drops.push(drop);
+        }
+        if self.ink_drops.len() > 160 {
+            let extra = self.ink_drops.len() - 160;
+            self.ink_drops.drain(0..extra);
         }
     }
 
@@ -1424,5 +1606,61 @@ mod death_feel_tests {
             fx.tick(0.05);
         }
         assert!(fx.flinch_of("a").is_none());
+    }
+
+    fn killed_by(clip: FightClip, dt: f32) -> Fx {
+        let mut fx = Fx::default();
+        let h = Axial { q: 3, r: 2 };
+        fx.note_deaths([("yoma-0", "yoma", true, false, h, 3)].into_iter());
+        fx.play_clip("clare", clip);
+        fx.note_flinch("yoma-0", [1.0, 0.0], 9);
+        fx.note_deaths([("yoma-0", "yoma", true, true, h, 3)].into_iter());
+        while fx.time < 0.16 {
+            fx.tick(dt);
+        }
+        fx
+    }
+
+    #[test]
+    fn cut_tangent_comes_from_each_swings_trail_at_impact() {
+        let slash = killed_by(FightClip::Slash, 0.016);
+        let flash = killed_by(FightClip::Flash, 0.016);
+        let a = slash.corpses[0].cut_tangent;
+        let b = flash.corpses[0].cut_tangent;
+        assert_eq!(a, swing_world_tangent(FightClip::Slash, crate::skel::SLASH_CONTACT_U, false, [1.0, 0.0]));
+        assert_eq!(b, swing_world_tangent(FightClip::Flash, 0.0, false, [1.0, 0.0]));
+        let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        assert!(dot < 0.99, "different swings give different cuts: {a:?} {b:?}");
+        assert_eq!(a, killed_by(FightClip::Slash, 0.05).corpses[0].cut_tangent);
+        assert_eq!(b, killed_by(FightClip::Flash, 0.05).corpses[0].cut_tangent);
+    }
+
+    #[test]
+    fn trail_tangent_matches_the_drawn_trail() {
+        for enemy in [false, true] {
+            for s in [0.0_f32, 0.2, 0.4, 0.7, 1.0] {
+                let e = 0.001;
+                let p0 = trail_point(s - e, trail_reach(enemy));
+                let p1 = trail_point(s + e, trail_reach(enemy));
+                let t = trail_tangent(s, enemy);
+                for k in 0..3 {
+                    assert!(((p1[k] - p0[k]) / (2.0 * e) - t[k]).abs() < 0.002);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kill_ink_bursts_and_leaves_droplets_that_expire() {
+        let mut fx = killed_by(FightClip::Slash, 0.016);
+        let mut seen_air = false;
+        let mut seen_landed = false;
+        for _ in 0..100 {
+            fx.tick(0.05);
+            seen_air |= fx.ink_drops.iter().any(|d| !d.lands);
+            seen_landed |= fx.ink_drops.iter().any(|d| d.lands && d.age >= d.flight && d.age < d.life);
+        }
+        assert!(seen_air && seen_landed);
+        assert!(fx.ink_drops.is_empty());
     }
 }
