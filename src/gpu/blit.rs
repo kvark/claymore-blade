@@ -49,7 +49,7 @@ impl Renderer {
             );
         }
         for f in &game.fx.floaters {
-            let a = (f.life / f.max).clamp(0.0, 1.0);
+            let a = (f.life / f.max).clamp(0.0, 1.0) * f.fade;
             let glyph_h = f.glyph_h();
             let mut tint = f.tint;
             tint[3] *= a;

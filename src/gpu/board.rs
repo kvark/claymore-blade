@@ -394,7 +394,7 @@ impl Renderer {
             let face = (corpse.facing.rem_euclid(6) as f32) * std::f32::consts::FRAC_PI_3
                 + (yaw as f32) * std::f32::consts::FRAC_PI_2
                 + std::f32::consts::PI;
-            let back = dp.stagger * size * 0.10;
+            let back = dp.stagger * size * 0.18;
             x -= face.sin() * back;
             let z = z - face.cos() * back;
             let ground = combat
@@ -433,8 +433,8 @@ impl Renderer {
             };
             let body = archive_body(ArchiveKind::Valefor);
             let [cr, cg, cb] = WARRIOR_TINT;
-            // Bosses collapse instead of splitting (their joints are not limbs).
-            let split = if is_yoma { dp.split } else { 0.0 };
+            // Split halves carry their own fall; bosses keep their existing squash.
+            let split = 0.0;
             let squash = if is_yoma { 1.0 } else { 1.0 - 0.65 * ((game.fx.wall - corpse.t0 - crate::fx::DEATH_STAGGER) / crate::fx::DEATH_SPLIT).clamp(0.0, 1.0) };
             let locals = HuntLocal {
                 world: [x, ground, z, scale * width],
@@ -447,9 +447,31 @@ impl Renderer {
             let (first, count) = m.drawn;
             rc.bind_vertex(0, m.buf.into());
             let hull = nest::ink_hull_px(locals, nest::hull_px(template_id, Side::Enemy));
-            for locals in [locals, hull] {
-                rc.bind(1, &HuntDraw { locals });
-                rc.draw(first, count, 0, 1);
+            if is_yoma && dp.apart > 0.0 {
+                // Split along the cut plane of the final swing: two draws of
+                // the same mesh, each keeping one side of the plane (shader
+                // discard), sliding and tilting apart, then falling.
+                let (cx, cz) = crate::iso::rotate_yaw(corpse.cut[0], corpse.cut[1], yaw);
+                let aang = cx.atan2(cz).rem_euclid(std::f32::consts::TAU);
+                let packed = aang + 8.0 * (dp.split * 4.0).min(3.999);
+                for side_w in [-4.0, -6.0] {
+                    let mut half = locals;
+                    half.pose[2] = dp.apart;
+                    half.pose[3] = side_w - dp.dissolve;
+                    half.mat[3] = packed;
+                    let mut hull = nest::ink_hull_px(half, nest::hull_px(template_id, Side::Enemy));
+                    // The hull helper resets mat.w; the cut angle and fall live there.
+                    hull.mat[3] = packed;
+                    for locals in [half, hull] {
+                        rc.bind(1, &HuntDraw { locals });
+                        rc.draw(first, count, 0, 1);
+                    }
+                }
+            } else {
+                for locals in [locals, hull] {
+                    rc.bind(1, &HuntDraw { locals });
+                    rc.draw(first, count, 0, 1);
+                }
             }
             rc.bind_vertex(0, self.prism.into());
         }

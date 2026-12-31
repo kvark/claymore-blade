@@ -30,6 +30,11 @@ pub struct Floater {
     pub tint: [f32; 4],
     /// Dark ink plate behind the glyphs (hints on busy town art).
     pub plate: bool,
+    /// Outcome plate of a killing blow: raised clear of the body, then faded
+    /// out once the corpse's stagger begins (render-only).
+    pub kill: bool,
+    /// Extra opacity multiplier (kill plates fade with it).
+    pub fade: f32,
 }
 
 /// Horizontal plate padding around floater text.
@@ -194,13 +199,22 @@ pub struct Corpse {
     /// Screen position of the body, for the burst.
     pub screen: [f32; 2],
     burst_done: bool,
+    /// Unyawed world XZ direction the killer swung toward (unit length).
+    /// The cut plane of the final swing is built from its trail direction.
+    pub cut: [f32; 2],
+    seam_done: bool,
 }
+
+/// Extra height (normalized screen) a killing blow's outcome plate is lifted.
+pub const KILL_PLATE_LIFT: f32 = 0.13;
+/// Seconds the halves take to slide and tilt apart after the stagger.
+pub const DEATH_APART: f32 = 0.30;
 
 /// Seconds: stagger, split, dissolve.
 pub const DEATH_STAGGER: f32 = 0.22;
 pub const DEATH_SPLIT: f32 = 0.38;
 pub const DEATH_DISSOLVE: f32 = 1.0;
-pub const DEATH_TOTAL: f32 = DEATH_STAGGER + DEATH_SPLIT + DEATH_DISSOLVE;
+pub const DEATH_TOTAL: f32 = DEATH_STAGGER + DEATH_APART + DEATH_SPLIT + DEATH_DISSOLVE;
 
 /// Pose of a dying enemy at age t seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -209,16 +223,19 @@ pub struct DeathPose {
     pub stagger: f32,
     /// Collapse progress 0..1 (body tips backward onto the ground).
     pub split: f32,
+    /// 0..1: halves slide and tilt apart along the cut (yoma only).
+    pub apart: f32,
     /// 0..1 dissolve progress (shader dither).
     pub dissolve: f32,
 }
 
 pub fn death_pose(t: f32) -> DeathPose {
     let stagger = (t / DEATH_STAGGER).clamp(0.0, 1.0);
-    let sp = ((t - DEATH_STAGGER) / DEATH_SPLIT).clamp(0.0, 1.0);
+    let apart = ease_out(((t - DEATH_STAGGER) / DEATH_APART).clamp(0.0, 1.0));
+    let sp = ((t - DEATH_STAGGER - DEATH_APART) / DEATH_SPLIT).clamp(0.0, 1.0);
     let split = ease_out(sp);
-    let dissolve = ((t - DEATH_STAGGER - DEATH_SPLIT) / DEATH_DISSOLVE).clamp(0.0, 1.0);
-    DeathPose { stagger, split, dissolve }
+    let dissolve = ((t - DEATH_STAGGER - DEATH_APART - DEATH_SPLIT) / DEATH_DISSOLVE).clamp(0.0, 1.0);
+    DeathPose { stagger, split, dissolve, apart }
 }
 
 /// Render-only directional flinch of a defender.
@@ -329,8 +346,28 @@ impl Fx {
         }
         let wall = self.wall;
         let mut bursts = Vec::new();
+        // Short dark-red spray at the seam as the halves start to part.
+        let mut seams = Vec::new();
         for c in &mut self.corpses {
-            if !c.burst_done && wall - c.t0 >= DEATH_STAGGER + DEATH_SPLIT * 0.6 {
+            if !c.seam_done && wall - c.t0 >= DEATH_STAGGER {
+                c.seam_done = true;
+                seams.push(c.screen);
+            }
+        }
+        for [x, y] in seams {
+            self.emit_seam_spray(x, y - 0.03);
+        }
+        // Kill plates fade out as the stagger begins.
+        let stagger_started = self.corpses.iter().any(|c| wall - c.t0 > 0.02);
+        if stagger_started {
+            for f in &mut self.floaters {
+                if f.kill {
+                    f.fade = (f.fade - dt / 0.10).max(0.0);
+                }
+            }
+        }
+        for c in &mut self.corpses {
+            if !c.burst_done && wall - c.t0 >= DEATH_STAGGER + DEATH_APART + DEATH_SPLIT * 0.6 {
                 c.burst_done = true;
                 bursts.push(c.screen);
             }
@@ -567,10 +604,10 @@ impl Fx {
             ),
             _ => return,
         };
+        // Keep the kill flag from this same beat's death event.
+        let kill = kind == "death"
+            || self.splash.is_some_and(|s| s.kill && s.life >= SPLASH_LIFE - 1e-4);
         if matches!(kind, "solid" | "hit" | "death") {
-            // Keep the kill flag from this same beat's death event.
-            let kill = kind == "death"
-                || self.splash.is_some_and(|s| s.kill && s.life >= SPLASH_LIFE - 1e-4);
             self.splash = Some(Splash { x, y, life: SPLASH_LIFE, kill });
             // Crit punch: a SOLID lands harder than a plain hit.
             self.add_trauma(SOLID_TRAUMA);
@@ -578,15 +615,20 @@ impl Fx {
             self.push_camera(x, y, PUNCH_SOLID);
             self.emit_blood_ink_spray(x, y, if kill { 22 } else { 16 }, true);
         }
+        // A killing blow's plate sits well above the body so the stagger
+        // and split underneath stay visible.
+        let lift = if kill { KILL_PLATE_LIFT } else { 0.0 };
         self.floaters.push(Floater {
             x: x - 0.03,
-            y: y - 0.05,
+            y: y - 0.05 - lift,
             vy: if kind == "miss" { -0.035 } else { -0.05 },
             life,
             max: life,
             text,
             tint,
             plate: true,
+            kill,
+            fade: 1.0,
         });
     }
 
@@ -627,6 +669,8 @@ impl Fx {
             text: format!("+{n}"),
             tint: [0.55, 0.82, 0.45, 1.0],
             plate: false,
+            kill: false,
+            fade: 1.0,
         });
     }
 
@@ -664,6 +708,8 @@ impl Fx {
             text: text.into(),
             tint: [0.95, 0.88, 0.62, 1.0],
             plate: true,
+            kill: false,
+            fade: 1.0,
         });
     }
 
@@ -787,6 +833,13 @@ impl Fx {
                         t0: self.wall,
                         screen,
                         burst_done: false,
+                        cut: self
+                            .flinches
+                            .iter()
+                            .find(|f| f.id == id)
+                            .map(|f| f.dir)
+                            .unwrap_or([0.0, 1.0]),
+                        seam_done: false,
                     });
                 }
             }
@@ -871,6 +924,27 @@ impl Fx {
 
     pub fn start_wipe(&mut self) {
         self.wipe = WIPE_TIME;
+    }
+
+    /// Short dark-red spray welling out of the cut seam as the halves part.
+    pub fn emit_seam_spray(&mut self, x: f32, y: f32) {
+        for i in 0..18 {
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let ang = -std::f32::consts::FRAC_PI_2 + side * (0.4 + self.rng.next_f32() * 0.9);
+            let spd = 0.10 + self.rng.next_f32() * 0.22;
+            let max = 0.26 + self.rng.next_f32() * 0.16;
+            self.sprays.push(Spray {
+                x: x + (self.rng.next_f32() - 0.5) * 0.02,
+                y: y + (self.rng.next_f32() - 0.5) * 0.03,
+                vx: ang.cos() * spd,
+                vy: ang.sin() * spd * 0.6 + 0.04,
+                life: max,
+                max,
+                len: 0.016 + self.rng.next_f32() * 0.02,
+                thick: 0.0045,
+                tint: if i % 3 == 0 { [0.05, 0.01, 0.015, 0.95] } else { [0.36, 0.02, 0.03, 0.95] },
+            });
+        }
     }
 
     /// Ink cover left on screen: 1 = fully inked, 0 = revealed.
@@ -976,7 +1050,7 @@ mod tests {
                     assert!(tx >= 0.0 && tx + tw <= 1.0, "{w}x{h} {:?} text {tx}+{tw}", f.text);
                 }
             }
-            let mid = Floater { x: 0.4, y: 0.5, vy: 0.0, life: 1.0, max: 1.0, text: "OK".into(), tint: [1.0; 4], plate: false };
+            let mid = Floater { x: 0.4, y: 0.5, vy: 0.0, life: 1.0, max: 1.0, text: "OK".into(), tint: [1.0; 4], plate: false, kill: false, fade: 1.0 };
             assert_eq!(mid.draw_x(), 0.4, "short centred floaters do not move");
         }
         crate::font::set_screen(1280.0, 800.0);
@@ -1278,9 +1352,11 @@ mod death_feel_tests {
     fn death_runs_stagger_then_split_then_dissolve() {
         let a = death_pose(0.1);
         assert!(a.stagger > 0.0 && a.split == 0.0 && a.dissolve == 0.0);
-        let b = death_pose(DEATH_STAGGER + DEATH_SPLIT * 0.5);
-        assert!(b.split > 0.05 && b.dissolve == 0.0);
-        let c = death_pose(DEATH_STAGGER + DEATH_SPLIT + 0.5);
+        let p = death_pose(DEATH_STAGGER + DEATH_APART * 0.5);
+        assert!(p.apart > 0.05 && p.split == 0.0 && p.dissolve == 0.0);
+        let b = death_pose(DEATH_STAGGER + DEATH_APART + DEATH_SPLIT * 0.5);
+        assert!(b.apart == 1.0 && b.split > 0.05 && b.dissolve == 0.0);
+        let c = death_pose(DEATH_STAGGER + DEATH_APART + DEATH_SPLIT + 0.5);
         assert!(c.dissolve > 0.4 && c.dissolve < 0.6);
         assert_eq!(death_pose(DEATH_TOTAL + 0.1).dissolve, 1.0);
     }
@@ -1297,6 +1373,41 @@ mod death_feel_tests {
             fx.tick(0.05);
         }
         assert!(fx.corpses.is_empty(), "corpse dissolves away");
+    }
+
+    #[test]
+    fn corpse_cut_follows_the_killers_swing_direction() {
+        let mut fx = Fx::default();
+        let h = Axial { q: 3, r: 2 };
+        fx.note_deaths([("yoma-0", "yoma", true, false, h, 3)].into_iter());
+        // Hit from the -x side: the defender flinches toward +x.
+        fx.note_flinch("yoma-0", [1.0, 0.0], 9);
+        fx.note_deaths([("yoma-0", "yoma", true, true, h, 3)].into_iter());
+        let cut = fx.corpses[0].cut;
+        assert!((cut[0] - 1.0).abs() < 1e-5 && cut[1].abs() < 1e-5, "{cut:?}");
+    }
+
+    #[test]
+    fn kill_plate_is_lifted_and_fades_once_the_stagger_starts() {
+        let mut fx = Fx::default();
+        let h = Axial { q: 3, r: 2 };
+        fx.note_deaths([("yoma-0", "yoma", true, false, h, 3)].into_iter());
+        fx.emit_hit(0.5, 0.5, 9, "death");
+        fx.emit_outcome(0.5, 0.48, "glance", 9);
+        let f = fx.floaters.last().unwrap();
+        assert!(f.kill && f.text.starts_with("GLANCE"));
+        assert!((f.y - (0.48 - 0.05 - KILL_PLATE_LIFT)).abs() < 1e-5);
+        fx.note_deaths([("yoma-0", "yoma", true, true, h, 3)].into_iter());
+        // Held through the kill splash: plate stays.
+        for _ in 0..3 {
+            fx.tick(0.05);
+        }
+        assert_eq!(fx.floaters.last().unwrap().fade, 1.0);
+        // Splash over: stagger runs, plate fades.
+        for _ in 0..8 {
+            fx.tick(0.05);
+        }
+        assert_eq!(fx.floaters.last().unwrap().fade, 0.0);
     }
 
     #[test]
