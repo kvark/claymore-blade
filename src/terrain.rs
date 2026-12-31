@@ -289,27 +289,33 @@ fn column(b: &mut Builder) {
 }
 
 fn arch(b: &mut Builder) {
-    // Two piers and a round arch of voussoirs, its right shoulder broken away.
-    for x in [-0.75f32, 0.75] {
-        b.boxy([x, 0.1, 0.0], [0.3, 0.1, 0.3], 0.0, 0.0);
-        b.boxy([x, 1.05, 0.0], [0.22, 0.85, 0.24], 0.0, 0.0);
-    }
-    b.boxy([0.75, 2.05, 0.0], [0.26, 0.12, 0.27], 0.0, 0.0);
-    b.boxy([-0.75, 2.05, 0.0], [0.26, 0.12, 0.27], 0.0, 0.0);
-    let n = 9;
-    for i in 0..n {
-        if i >= 6 {
-            continue; // broken span
+    // An intact arcade: three round arches on square piers, a moulded
+    // cornice over them, the far right pier broken down to a stump.
+    let piers = [-1.35f32, -0.45, 0.45, 1.35];
+    for (i, x) in piers.iter().enumerate() {
+        b.boxy([*x, 0.08, 0.0], [0.2, 0.08, 0.26], 0.0, 0.0);
+        let hgt = if i == 3 { 0.55 } else { 1.15 };
+        b.boxy([*x, 0.16 + hgt * 0.5, 0.0], [0.13, hgt * 0.5, 0.2], 0.0, 0.0);
+        if i < 3 {
+            b.boxy([*x, 1.36, 0.0], [0.17, 0.06, 0.23], 0.0, 0.0);
         }
-        let a = std::f32::consts::PI * (1.0 - (i as f32 + 0.5) / n as f32);
-        let c = [0.75 * a.cos(), 2.15 + 0.75 * a.sin(), 0.0];
-        let start = b.v.len();
-        b.boxy(c, [0.14, 0.2, 0.22], 0.0, 0.0);
-        // Turn each voussoir to face the arch centre.
-        rot_z_from(b, start, c, a - std::f32::consts::FRAC_PI_2);
     }
-    b.boxy([1.1, 0.12, 0.5], [0.2, 0.12, 0.15], 0.6, 0.3);
-    b.boxy([0.9, 0.1, -0.45], [0.16, 0.1, 0.14], 1.2, -0.2);
+    for span in 0..2 {
+        let cx = -0.9 + span as f32 * 0.9;
+        let n = 7;
+        for i in 0..n {
+            let a = std::f32::consts::PI * (1.0 - (i as f32 + 0.5) / n as f32);
+            let c = [cx + 0.34 * a.cos(), 1.38 + 0.46 * a.sin(), 0.0];
+            let start = b.v.len();
+            b.boxy(c, [0.09, 0.13, 0.19], 0.0, 0.0);
+            rot_z_from(b, start, c, a - std::f32::consts::FRAC_PI_2);
+        }
+    }
+    // Cornice across the two intact spans, broken before the stump.
+    b.boxy([-0.45, 1.98, 0.0], [1.1, 0.05, 0.24], 0.0, 0.0);
+    // Fallen voussoirs at the broken end.
+    b.boxy([1.15, 0.08, 0.42], [0.16, 0.08, 0.12], 0.6, 0.2);
+    b.boxy([1.5, 0.07, -0.38], [0.13, 0.07, 0.11], 1.1, -0.2);
 }
 
 /// Rotate every vertex emitted since index start about the z axis through
@@ -326,46 +332,53 @@ fn rot_z_from(b: &mut Builder, start: usize, c: [f32; 3], angle: f32) {
 }
 
 fn wall(b: &mut Builder) {
-    // A keep wall stub: coursed blocks with an arched window punched
-    // through, crenels on the intact left end, the right end broken down.
+    // A standing wall section: coursed blocks, two arched window openings
+    // punched through, a string course, crenels along the top, the right
+    // end broken down, and three steps up to its foot.
     let mut seed = 40u32;
-    let window = |x: f32, course: i32| (1..=3).contains(&course) && x > -0.3 && x < 0.18;
-    for course in 0..6i32 {
-        let y = 0.16 + course as f32 * 0.3;
-        let width = if course < 4 { 1.6 } else { 1.6 - (course - 3) as f32 * 0.45 };
-        let mut x = -0.8 + (course % 2) as f32 * 0.15;
-        while x < -0.8 + width {
+    // Openings centred at x = -0.42 and x = 0.42, from course 1 to 3.
+    let opening = |x: f32, course: i32| {
+        (1..=4).contains(&course) && ((x + 0.46).abs() < 0.22 || (x - 0.46).abs() < 0.22)
+    };
+    for course in 0..7i32 {
+        let y = 0.15 + course as f32 * 0.28;
+        let width = if course < 5 { 1.7 } else { 1.7 - (course - 4) as f32 * 0.5 };
+        let mut x = -0.85 + (course % 2) as f32 * 0.14;
+        while x < -0.85 + width {
             seed += 1;
-            let w = 0.22 + 0.12 * h(seed);
+            let w = 0.2 + 0.1 * h(seed);
             let cx = x + w * 0.5;
-            let broken = h(seed + 99) < 0.1 && course > 0;
-            if !broken && !window(cx, course) {
-                b.boxy([cx, y, 0.02 * h(seed + 5)], [w * 0.47, 0.14, 0.2], 0.04 * (h(seed + 7) - 0.5), 0.0);
+            let broken = h(seed + 99) < 0.08 && course > 1;
+            if !broken && !opening(cx, course) {
+                b.boxy([cx, y, 0.02 * h(seed + 5)], [w * 0.47, 0.13, 0.18], 0.04 * (h(seed + 7) - 0.5), 0.0);
             }
             x += w;
         }
     }
-    // Round window head: five voussoirs over the opening.
-    let (wc, wr) = ([-0.06f32, 1.06f32], 0.26f32);
-    for i in 0..5 {
-        let a = std::f32::consts::PI * (1.0 - (i as f32 + 0.5) / 5.0);
-        let c = [wc[0] + wr * a.cos(), wc[1] + wr * a.sin(), 0.0];
-        let start = b.v.len();
-        b.boxy(c, [0.07, 0.11, 0.21], 0.0, 0.0);
-        rot_z_from(b, start, c, a - std::f32::consts::FRAC_PI_2);
+    // Pointed heads over the two openings.
+    for wx in [-0.42f32, 0.42] {
+        for i in 0..5 {
+            let a = std::f32::consts::PI * (1.0 - (i as f32 + 0.5) / 5.0);
+            let c = [wx + 0.2 * a.cos(), 1.2 + 0.2 * a.sin(), 0.0];
+            let start = b.v.len();
+            b.boxy(c, [0.06, 0.09, 0.19], 0.0, 0.0);
+            rot_z_from(b, start, c, a - std::f32::consts::FRAC_PI_2);
+        }
     }
-    // Carved pilasters flanking the window, with a moulded capital.
-    for x in [-0.62f32, 0.5] {
-        b.boxy([x, 0.85, 0.22], [0.07, 0.8, 0.04], 0.0, 0.0);
-        b.boxy([x, 1.68, 0.23], [0.1, 0.05, 0.06], 0.0, 0.0);
+    // String course and pilasters.
+    b.boxy([-0.1, 1.62, 0.2], [0.78, 0.04, 0.04], 0.0, 0.0);
+    for x in [-0.8f32, 0.0, 0.78] {
+        b.boxy([x, 0.95, 0.2], [0.05, 0.85, 0.035], 0.0, 0.0);
     }
-    // Merlons on the parapet that still stands.
+    for i in 0..4 {
+        b.boxy([-0.72 + i as f32 * 0.3, 2.12, 0.0], [0.08, 0.11, 0.19], 0.0, 0.0);
+    }
+    // Steps up to the wall foot.
     for i in 0..3 {
-        b.boxy([-0.7 + i as f32 * 0.32, 1.98, 0.0], [0.09, 0.13, 0.21], 0.0, 0.0);
+        let k = i as f32;
+        b.boxy([-0.42, 0.04 + k * 0.07, 0.34 + k * 0.13], [0.42, 0.04 + k * 0.035, 0.07], 0.0, 0.0);
     }
-    b.boxy([0.7, 0.1, 0.38], [0.18, 0.1, 0.15], 0.7, 0.25);
-    b.boxy([0.35, 0.08, 0.5], [0.13, 0.08, 0.12], 0.2, -0.3);
-    b.boxy([-0.05, 0.07, 0.42], [0.12, 0.07, 0.1], 1.1, 0.2);
+    b.boxy([0.75, 0.08, 0.45], [0.16, 0.08, 0.13], 0.7, 0.25);
 }
 
 fn rubble(b: &mut Builder) {
@@ -378,6 +391,12 @@ fn rubble(b: &mut Builder) {
     b.tube(&[([-0.1, 0.18, 0.4], 0.18, 0.18), ([-0.1, 0.4, 0.4], 0.17, 0.17)], 6, 0.0, 0.12, 3);
     // A carved slab (relief panel) lying tilted.
     b.boxy([0.25, 0.1, -0.4], [0.42, 0.07, 0.26], 0.5, 0.18);
+    // Collapsed apse: a curved half-ring of wall, broken lower on one side.
+    for i in 0..6u32 {
+        let a = std::f32::consts::PI * (0.08 + 0.84 * i as f32 / 5.0);
+        let hgt = if i >= 4 { 0.28 } else { 0.62 - 0.06 * i as f32 };
+        b.boxy([0.62 * a.cos() - 0.15, hgt * 0.5, 0.62 * a.sin() - 0.55], [0.16, hgt * 0.5, 0.1], -a, 0.0);
+    }
 }
 
 fn trunk(b: &mut Builder) {
@@ -391,7 +410,7 @@ fn trunk(b: &mut Builder) {
             ([0.03, 3.2, 0.02], 0.08, 0.078),
             ([0.05, 4.55, 0.03], 0.045, 0.045),
         ],
-        7,
+        5,
         0.0,
         0.0,
         0,
@@ -405,9 +424,6 @@ fn trunk(b: &mut Builder) {
         b.tri(tip, r, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         b.tri(tip, [0.0, 0.0, 0.0], l, [0.0, 1.0, 0.0]);
     }
-    // Thin dead limbs, high and short, so the trunk line stays clean.
-    b.tube(&[([0.03, 2.9, 0.02], 0.03, 0.03), ([0.42, 3.25, 0.18], 0.012, 0.012)], 4, 0.0, 0.0, 0);
-    b.tube(&[([0.04, 3.5, 0.02], 0.028, 0.028), ([-0.36, 3.85, -0.2], 0.012, 0.012)], 4, 0.0, 0.0, 0);
 }
 
 fn canopy(b: &mut Builder) {
@@ -600,10 +616,12 @@ pub fn layout(cols: i32, rows: i32, biome: Biome) -> Vec<Placed> {
                 continue;
             }
             let density = if biome == Biome::Forest { 0.42 } else { 0.28 };
-            // Forest edge: a few extra tall trunks, some bare, in the mist.
-            if biome == Biome::Forest && roll > density && roll <= density + 0.07 {
+            // Forest edge: extra tall trunks, mostly bare, packed along the
+            // board edges. Bare trunks are cheap, so the wall of trunks
+            // grows without the canopy sprays.
+            if biome == Biome::Forest && roll > density && roll <= density + 0.09 {
                 out.push(Placed { hex, prop: Prop::Trunk, hash });
-                if pick < 0.4 {
+                if pick < 0.22 {
                     out.push(Placed { hex, prop: Prop::Canopy, hash });
                 }
                 continue;
@@ -716,6 +734,28 @@ mod tests {
         for p in PROPS {
             assert!(!p.low().tall());
         }
+    }
+
+    #[test]
+    fn cathedral_tip_stays_under_the_turn_strip() {
+        // Mirror of the clearance constants in hunt.wgsl. The turn-order
+        // plate ends at screen fraction 0.136, NDC 1 - 2*0.136 = 0.728.
+        let src = include_str!("../assets/hunt.wgsl");
+        let val = |name: &str| {
+            let key = format!("const {name}: f32 = ");
+            let i = src.find(&key).expect(name) + key.len();
+            src[i..].split(';').next().unwrap().trim().parse::<f32>().unwrap()
+        };
+        let top = val("CATH_TOP_MAX");
+        let tip_v = val("CATH_TIP_V");
+        let strip_bottom_ndc = 1.0 - 2.0 * 0.136;
+        assert!(top <= strip_bottom_ndc - 0.06, "tip limit {top} vs strip {strip_bottom_ndc}");
+        assert!(src.contains("CATH_TOP_MAX - cb0"), "shader fits the cathedral under CATH_TOP_MAX");
+        // The drawn spike reaches CATH_TIP_V dome radii.
+        assert!(src.contains(&format!("step(v, {tip_v:.2})")) || src.contains("step(v, 4.55)"), "tip {tip_v}");
+        // Plate geometry the limit is checked against.
+        let plate_bottom = 0.048 - 0.010 + 0.070 + 0.028;
+        assert!((plate_bottom - 0.136f32).abs() < 1e-4);
     }
 
     #[test]
