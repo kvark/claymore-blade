@@ -168,6 +168,47 @@ mod tests {
     }
 
     #[test]
+    fn first_hunt_can_continue_without_restarting_the_game() {
+        clear_save();
+        let mut game = Game::new();
+        assert!(!game.has_save);
+
+        let screen = [800.0, 600.0];
+        game.click(0.15, 0.74, screen); // New Hunt
+        assert_eq!(game.mode, Mode::Intro);
+        game.click(0.50, 0.50, screen); // Dismiss intro
+        assert_eq!(game.mode, Mode::World);
+        game.world.hours = 12.5;
+        game.key(winit::keyboard::KeyCode::Escape, true);
+        assert_eq!(game.mode, Mode::Title);
+        assert_eq!(load_save().unwrap().world.hours, 12.5);
+        assert!(game.has_save, "the same title should immediately offer Continue");
+
+        game.world.hours = 0.0;
+        game.click(0.15, 0.84, screen); // Continue in the same instance
+        assert_eq!(game.mode, Mode::World);
+        assert_eq!(game.world.hours, 12.5);
+        clear_save();
+    }
+
+    #[test]
+    fn returning_to_title_does_not_offer_an_unwritten_save() {
+        clear_save();
+        let path = save_path();
+        // A directory at the file path makes this writer fail deterministically.
+        std::fs::create_dir(&path).unwrap();
+        let mut game = Game::new();
+        game.new_hunt();
+        game.click(0.50, 0.50, [800.0, 600.0]);
+        game.key(winit::keyboard::KeyCode::Escape, true);
+        std::fs::remove_dir(path).unwrap();
+
+        assert_eq!(game.mode, Mode::Title);
+        assert!(!game.has_save);
+        assert!(load_save().is_none());
+    }
+
+    #[test]
     fn unreadable_save_is_dropped() {
         write_save("{\"v\":1,\"world\":42}");
         assert!(load_save().is_none());
