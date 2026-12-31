@@ -62,7 +62,8 @@ pub(crate) fn apply_zone(
             let Some(def) = state.units.iter().find(|u| u.id == tid).cloned() else {
                 continue;
             };
-            if def.side == atk.side && !unblockable {
+            // Unblockable bypasses guard, not allegiance.
+            if def.side == atk.side {
                 continue;
             }
             let skill = SkillDef {
@@ -437,6 +438,123 @@ mod tests {
             hp_after < hp_before,
             "Cut should reduce HP (before {hp_before} after {hp_after})"
         );
+    }
+
+    #[test]
+    fn aimed_cut_spends_resources_and_damages_its_target() {
+        let enc = catalog::encounter("doga-yoma").unwrap();
+        let mut s = create_battle(enc, &["clare".into()], 3);
+        s.turn = s.order.iter().position(|id| id == "clare").unwrap();
+        let prey = s.units.iter().find(|u| u.side == Side::Enemy).unwrap();
+        let (prey_id, hex, hp) = (prey.id.clone(), core_hex(prey), prey.hp);
+        let adjacent = hex_neighbors(hex)
+            .into_iter()
+            .find(|h| in_bounds(*h, s.cols, s.rows))
+            .unwrap();
+        let clare = current_unit_mut(&mut s).unwrap();
+        (clare.origin, clare.ap, clare.trans, clare.yoki) = (adjacent, 2, 20, 8);
+        assert!(legal_targets(&s, "clare", "aimed").contains(&hex));
+
+        act(
+            &mut s,
+            PlayerAction::Skill {
+                id: "aimed".into(),
+                hex,
+            },
+            true,
+        );
+
+        let clare = current_unit(&s).unwrap();
+        assert_eq!((clare.ap, clare.yoki), (1, 4));
+        assert!(s.units.iter().find(|u| u.id == prey_id).unwrap().hp < hp);
+    }
+
+    #[test]
+    fn long_yoma_resolves_stretching_at_range() {
+        let enc = catalog::encounter("paburo-nest").unwrap();
+        let mut s = create_battle(enc, &["clare".into()], 3);
+        let enemy = s
+            .units
+            .iter()
+            .find(|u| u.template_id == "yoma_stretch")
+            .unwrap()
+            .id
+            .clone();
+        s.turn = s.order.iter().position(|id| id == &enemy).unwrap();
+        let hex = Axial::new(5, 4);
+        let clare = s.units.iter_mut().find(|u| u.id == "clare").unwrap();
+        clare.origin = hex;
+        let hp = clare.hp;
+        let yoma = current_unit_mut(&mut s).unwrap();
+        (yoma.origin, yoma.ap, yoma.trans, yoma.yoki) = (Axial::new(8, 4), 2, 40, 12);
+        let AiBeat::Strike(strike) = ai_beat(&mut s) else {
+            panic!("Long Yoma should attack from three hexes away");
+        };
+        assert_eq!(strike.skill_id, "stretch");
+
+        act(
+            &mut s,
+            PlayerAction::Skill {
+                id: strike.skill_id,
+                hex: strike.hex,
+            },
+            false,
+        );
+
+        let yoma = current_unit(&s).unwrap();
+        assert_eq!((yoma.ap, yoma.yoki), (1, 4));
+        assert!(s.units.iter().find(|u| u.id == "clare").unwrap().hp < hp);
+    }
+
+    #[test]
+    fn drill_sword_bypasses_guard_not_allegiance() {
+        let enc = catalog::encounter("doga-yoma").unwrap();
+        let mut s = create_battle(enc, &["clare".into(), "miria".into()], 3);
+        s.turn = s.order.iter().position(|id| id == "clare").unwrap();
+        let hex = Axial::new(5, 4);
+        let clare = current_unit_mut(&mut s).unwrap();
+        (clare.origin, clare.ap, clare.trans, clare.yoki) = (Axial::new(4, 4), 4, 60, 28);
+        let ally = s.units.iter_mut().find(|u| u.id == "miria").unwrap();
+        ally.origin = hex;
+        let ally_hp = ally.hp;
+        assert!(legal_targets(&s, "clare", "spiral").contains(&hex));
+        act(
+            &mut s,
+            PlayerAction::Skill {
+                id: "spiral".into(),
+                hex,
+            },
+            true,
+        );
+        assert_eq!(
+            s.units.iter().find(|u| u.id == "miria").unwrap().hp,
+            ally_hp
+        );
+
+        let ally = s.units.iter_mut().find(|u| u.id == "miria").unwrap();
+        ally.origin = Axial::new(3, 4);
+        let foe = s.units.iter_mut().find(|u| u.side == Side::Enemy).unwrap();
+        foe.origin = hex;
+        let (foe_id, foe_hp) = (foe.id.clone(), foe.hp);
+        foe.statuses.push(Status {
+            id: "guard".into(),
+            name: "Guard".into(),
+            turns: 1,
+            guard: 12,
+            telegraph: false,
+            afterimage: None,
+        });
+        act(
+            &mut s,
+            PlayerAction::Skill {
+                id: "spiral".into(),
+                hex,
+            },
+            true,
+        );
+        assert!(s.units.iter().find(|u| u.id == foe_id).unwrap().hp < foe_hp);
+        assert!(s.log.iter().any(|l| l.kind == "solid"));
+        assert!(!s.log.iter().any(|l| l.kind == "blocked"));
     }
 
     #[test]

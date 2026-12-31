@@ -115,7 +115,8 @@ const fn sk(
         telegraph: false,
         afterimage: false,
         unblockable: false,
-        strikes: false,
+        // Ripple is positive-power too, but its own resolver queues it.
+        strikes: power > 0,
     }
 }
 
@@ -130,7 +131,6 @@ pub static SKILLS: &[SkillDef] = &[
         telegraph: false,
         afterimage: false,
         unblockable: false,
-        strikes: true,
         length: 1,
         ..sk(
             "cut",
@@ -281,7 +281,6 @@ pub static SKILLS: &[SkillDef] = &[
         )
     },
     SkillDef {
-        strikes: true,
         guard: 2,
         ..sk(
             "flash",
@@ -381,7 +380,6 @@ pub static SKILLS: &[SkillDef] = &[
         )
     },
     SkillDef {
-        strikes: true,
         ..sk(
             "claw",
             "Rend",
