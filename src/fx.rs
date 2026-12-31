@@ -232,7 +232,7 @@ pub struct Flinch {
     pub t0: f32,
 }
 
-pub const FLINCH_TIME: f32 = 0.34;
+pub const FLINCH_TIME: f32 = 0.46;
 
 pub struct Fx {
     pub time: f32,
@@ -317,12 +317,13 @@ impl Fx {
         };
         self.time += sim;
         self.wall += dt;
-        // Hold a fresh corpse on its stagger while the kill splash covers the
-        // board, so the collapse and dissolve play where they can be seen.
-        if self.splash.is_some() {
+        // Hold a fresh corpse at the start of its stagger while the kill
+        // splash (the kill cut-in) covers the board, so the sequence only
+        // starts once the cut-in ends and the stagger is visible.
+        if self.splash.is_some_and(|s| s.kill) {
             for c in &mut self.corpses {
                 if self.wall - c.t0 < DEATH_STAGGER {
-                    c.t0 += dt;
+                    c.t0 = self.wall;
                 }
             }
         }
@@ -805,7 +806,7 @@ impl Fx {
     pub fn note_flinch(&mut self, id: &str, dir: [f32; 2], dmg: i32) {
         let l = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
         let dir = if l > 1e-4 { [dir[0] / l, dir[1] / l] } else { [0.0, -1.0] };
-        let amp = 0.05 + 0.16 * (dmg.max(0) as f32 / 24.0).min(1.0);
+        let amp = 0.12 + 0.30 * (dmg.max(0) as f32 / 24.0).min(1.0);
         self.flinches.retain(|f| f.id != id);
         self.flinches.push(Flinch { id: id.to_string(), dir, amp, t0: self.wall });
     }

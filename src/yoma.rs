@@ -63,7 +63,7 @@ pub const STRETCH: Look = Look {
     sinew: [0.42, 0.43, 0.48],
     cloth: [0.07, 0.06, 0.09],
     hair: [0.12, 0.12, 0.16],
-    eye: [0.55, 0.92, 1.0],
+    eye: [1.0, 0.70, 0.16],
     claw_base: [0.88, 0.84, 0.76],
     claw_tip: [0.74, 0.05, 0.05],
     arm_reach: 1.24,
@@ -265,7 +265,8 @@ pub fn build(look: &Look) -> WarriorMesh {
     let sinew = pack(look.sinew, 0.05);
     let cloth = pack(look.cloth, 0.0);
     let hair = pack(look.hair, 0.0);
-    let eye = pack(look.eye, 0.9);
+    // metal 1.0 marks an emissive accent: the shader draws it unlit.
+    let eye = pack(look.eye, 1.0);
     let mouth = pack([0.16, 0.02, 0.03], 0.0);
     let fang = pack([0.92, 0.90, 0.84], 0.2);
     let claw0 = pack(look.claw_base, 0.25);
@@ -446,7 +447,7 @@ pub fn build(look: &Look) -> WarriorMesh {
     }
     // Glowing amber-gold slit eyes
     for sx in [1.0f32, -1.0] {
-        b.blob(add(head, [sx * 0.024, 0.004, 0.060]), [0.012, 0.006, 0.006], 3, 5, hb, eye);
+        b.blob(add(head, [sx * 0.024, 0.004, 0.062]), [0.020, 0.012, 0.010], 3, 5, hb, eye);
     }
     // Spiky rust-brown hair crown (matching c1-anime-yoma-settei.jpg)
     b.blob(add(head, [0.0, 0.032, -0.012]), [0.058, 0.042, 0.062], 4, 7, hb, hair);
@@ -509,33 +510,45 @@ pub fn build(look: &Look) -> WarriorMesh {
 
     // --- Variant features (same joints: horns/crest ride the head, hump the torso) ---
     let horn = pack([0.62, 0.58, 0.50], 0.1);
+    // Emissive accents (metal 1.0): drawn unlit so they read through fog and night.
+    let horn_tip = pack([1.0, 0.46, 0.10], 1.0);
+    let amber = pack([1.0, 0.70, 0.16], 1.0);
+    let green = pack([0.55, 1.0, 0.25], 1.0);
     match look.form {
         Form::Hulk => {
-            // Swept ram horns curling out and back from the temples.
+            // Big swept ram horns curling out, up and back from the temples.
             for sx in [1.0f32, -1.0] {
                 b.tube(
                     &[
-                        (add(head, [sx * 0.040, 0.040, 0.000]), 0.020, 0.020),
-                        (add(head, [sx * 0.085, 0.070, -0.030]), 0.015, 0.015),
-                        (add(head, [sx * 0.110, 0.060, -0.080]), 0.009, 0.009),
-                        (add(head, [sx * 0.105, 0.020, -0.105]), 0.002, 0.002),
+                        (add(head, [sx * 0.040, 0.040, 0.000]), 0.030, 0.030),
+                        (add(head, [sx * 0.120, 0.100, -0.035]), 0.023, 0.023),
+                        (add(head, [sx * 0.165, 0.090, -0.100]), 0.014, 0.014),
+                        (add(head, [sx * 0.160, 0.035, -0.140]), 0.004, 0.004),
                     ],
                     5,
                     z,
                     hb,
                     horn,
                 );
+                // Glowing ember tip on each horn.
+                b.blob(add(head, [sx * 0.168, 0.055, -0.120]), [0.034, 0.034, 0.034], 3, 6, hb, horn_tip);
             }
-            // Heavy shoulder hump rising behind the neck.
-            b.blob([0.0, 0.83, 0.020], [0.135, 0.075, 0.095], 4, 8, rigid(1), flesh);
+            // Heavy shoulder mass: a broad hump behind the neck plus two shoulder slabs.
+            b.blob([0.0, 0.85, 0.010], [0.190, 0.105, 0.120], 4, 8, rigid(1), flesh);
+            for sx in [1.0f32, -1.0] {
+                b.blob([sx * 0.150, 0.76, 0.000], [0.085, 0.080, 0.090], 4, 7, rigid(1), flesh);
+            }
         }
         Form::Stretch => {
-            // Swept-back crest of long thin spines.
+            // Swept-back crest of long thin spines, amber-lit tips.
             for (i, hx) in [-0.03f32, 0.0, 0.03].into_iter().enumerate() {
                 let base = add(head, [hx, 0.045, -0.02]);
                 let tip = add(base, [hx * 1.5, 0.05 - 0.01 * i as f32, -0.15]);
                 b.tube(&[(base, 0.010, 0.010), (tip, 0.002, 0.002)], 4, x, hb, hair);
+                b.blob(tip, [0.024, 0.024, 0.024], 3, 5, hb, amber);
             }
+            // Amber throat glow under the long jaw.
+            b.blob(add(head, [0.0, -0.075, 0.045]), [0.040, 0.024, 0.026], 3, 6, hb, amber);
         }
         Form::Skitter => {
             // Row of short spines down the hunched back.
@@ -544,6 +557,8 @@ pub fn build(look: &Look) -> WarriorMesh {
                 let base = [0.0, 0.56 + t * 0.22, -0.05 + t * 0.07];
                 let tip = add(base, [0.0, 0.05, -0.05]);
                 b.tube(&[(base, 0.012, 0.012), (tip, 0.002, 0.002)], 4, x, rigid(1), sinew);
+                // Sickly green glow at the spine tips, readable from above.
+                b.blob(tip, [0.022, 0.022, 0.022], 3, 5, rigid(1), green);
             }
             // Big swept ears.
             for sx in [1.0f32, -1.0] {
@@ -591,13 +606,13 @@ fn reshape_form(verts: &mut [WarriorVertex], form: Form) {
             Form::Hulk => {
                 match j {
                     1 => {
-                        d[0] *= 1.42; // broad back / chest
-                        d[2] *= 1.30;
+                        d[0] *= 1.62; // broad back / chest
+                        d[2] *= 1.38;
                         d[1] *= 1.04;
                     }
                     0 => {
-                        d[0] *= 1.30;
-                        d[2] *= 1.20;
+                        d[0] *= 1.45;
+                        d[2] *= 1.26;
                     }
                     2 | 7 => {
                         d[0] *= 1.18;
@@ -616,8 +631,8 @@ fn reshape_form(verts: &mut [WarriorVertex], form: Form) {
                         d[1] *= 1.04;
                     }
                     5 | 6 => {
-                        d[0] *= 1.45;
-                        d[2] *= 1.40;
+                        d[0] *= 1.55;
+                        d[2] *= 1.45;
                     }
                     _ => {}
                 }
@@ -672,20 +687,22 @@ fn reshape_form(verts: &mut [WarriorVertex], form: Form) {
             }
             Form::Skitter => {
                 // Whole body smaller and lower, head thrust forward.
-                let k = 0.74;
+                let k = 0.72;
                 d = mul(d, k);
                 match j {
                     3 | 4 => {
-                        d[1] *= 1.05;
+                        // long forearms reaching forward along the ground
+                        d[0] *= 1.15;
+                        d[2] *= 1.15;
+                        d[1] *= 1.45;
                         b = add(pb, d);
-                        b[1] = pb[1] + (b[1] - pb[1]) - 0.0;
                     }
                     _ => {
                         b = add(pb, d);
                     }
                 }
                 // compress height toward the ground and hunch forward
-                b[1] *= 0.80;
+                b[1] *= 0.66;
                 if matches!(j, 2 | 7) {
                     b[2] += 0.05;
                     b[1] -= 0.03;
@@ -797,7 +814,7 @@ mod tests {
             }
             assert!(min_y >= -0.05 && min_y <= 0.05, "{id} feet at {min_y}");
             // The skitter is deliberately small and low.
-            let (lo, hi) = if id == "yoma_skitter" { (0.5, 0.75) } else { (0.85, 1.10) };
+            let (lo, hi) = if id == "yoma_skitter" { (0.40, 0.75) } else { (0.85, 1.10) };
             assert!(max_y >= lo && max_y <= hi, "{id} crown at {max_y}");
             println!("{id}: {} verts, crown {max_y:.3}", mesh.verts.len());
             assert!(cols.len() >= 6, "{id} needs distinct flesh/sinew/claw/eye/fang/hair colors");
