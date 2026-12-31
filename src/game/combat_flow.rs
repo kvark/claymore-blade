@@ -1512,7 +1512,6 @@ mod tests {
         };
         let mut claw_ticks = 0;
         let mut splash_ticks = 0;
-        let mut overlap_ticks = 0;
         let mut last_act = -10.0f32;
         // The save's rolls miss until about round 37, so drive long enough
         // for real hits and crits.
@@ -1568,9 +1567,6 @@ mod tests {
             }
             if game.fx.splash.is_some() {
                 splash_ticks += 1;
-                if live {
-                    overlap_ticks += 1;
-                }
                 let claw = game.cutin.as_ref().is_some_and(|c| c.kind == beats::CutInKind::Claw);
                 assert!(
                     !claw || game.claw_panel_hidden(),
@@ -1581,5 +1577,85 @@ mod tests {
         }
         assert!(claw_ticks > 0, "claw cut-ins played on the real timeline");
         assert!(splash_ticks > 0, "a crit splash happened on the real timeline");
+    }
+
+    #[test]
+    fn seeded_clare_crit_hides_a_live_claw_on_the_real_timeline() {
+        let dt = 1.0 / 60.0;
+        let claw_live = |g: &Game| {
+            g.cutin.as_ref().is_some_and(|c| {
+                c.kind == beats::CutInKind::Claw
+                    && c.strength(g.fx.time) * c.takeover(g.fx.time) > 0.01
+            })
+        };
+        // Find a seed where the yoma's claw does not crit, so its panel is
+        // still showing when Clare's turn returns during the ease-out, and
+        // Clare's immediate Cut is a crit.
+        for seed in 1..=200u32 {
+            let mut game = adjacent_yoma(false);
+            {
+                let c = game.combat.as_mut().unwrap();
+                c.seed = seed;
+                for u in &mut c.units {
+                    u.parts[0].hp = 200;
+                    u.parts[0].max_hp = 200;
+                    u.hp = 200;
+                    u.max_hp = 200;
+                    if u.side == Side::Enemy {
+                        u.skills = vec!["claw".into()];
+                    }
+                }
+            }
+            game.combat_act(PlayerAction::Wait);
+            let mut seen_claw = false;
+            let mut returned = false;
+            for _ in 0..600 {
+                game.tick(dt);
+                if claw_live(&game) && !game.claw_panel_hidden() {
+                    seen_claw = true;
+                }
+                if seen_claw && game.combat_input_open() {
+                    returned = true;
+                    break;
+                }
+                if seen_claw && game.cutin.is_none() {
+                    break;
+                }
+            }
+            if !returned || !claw_live(&game) || game.claw_panel_hidden() || game.fx.splash.is_some() {
+                continue;
+            }
+            let c = game.combat.as_ref().unwrap();
+            assert_eq!(current_unit(c).unwrap().id, "clare");
+            let foe = c.units.iter().find(|u| u.id == "yoma-0").unwrap().origin;
+            let log_len = c.log.len();
+            game.combat_act(PlayerAction::Skill { id: "cut".into(), hex: foe });
+            let crit = game.combat.as_ref().unwrap().log[log_len..]
+                .iter()
+                .any(|l| l.kind == "solid" && l.text.starts_with("Clare "));
+            if !crit {
+                continue;
+            }
+
+            let mut overlap_ticks = 0;
+            for _ in 0..120 {
+                game.tick(dt);
+                if claw_live(&game) && game.fx.splash.is_some_and(|s| !s.kill) {
+                    overlap_ticks += 1;
+                    assert!(
+                        game.claw_panel_hidden(),
+                        "seed {seed}: claw panel must be hidden while Clare's crit splash is up (t={:.3})",
+                        game.fx.time
+                    );
+                }
+                if game.cutin.is_none() {
+                    break;
+                }
+            }
+            assert!(overlap_ticks > 0, "seed {seed}: Clare's crit overlaps the live claw cut-in");
+            println!("seed {seed}: overlap_ticks={overlap_ticks}");
+            return;
+        }
+        panic!("no seed produced a Clare crit during a live claw cut-in");
     }
 }

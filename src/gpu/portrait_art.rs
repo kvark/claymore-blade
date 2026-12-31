@@ -18,9 +18,9 @@ const CODEX_CARDS: usize = 8;
 /// Frames a replaced texture is kept alive before it is destroyed.
 const RETIRE_FRAMES: u32 = 4;
 
-pub(super) struct PortraitArt {
+pub(super) struct PortraitArt<T = GpuTex> {
     bake: Option<portrait_art::Bake>,
-    retired: Vec<(u32, GpuTex)>,
+    retired: Vec<(u32, T)>,
     hud_left: usize,
     /// Every HUD bust has landed: enemy cards stop applying the old
     /// flesh-toning pass meant for the painted portraits.
@@ -30,8 +30,6 @@ pub(super) struct PortraitArt {
     replaced: Vec<&'static str>,
     /// Background loader and CPU cache of the painted portraits.
     painted: portrait_art::PaintedLoader,
-    /// Painted textures uploaded this Codex visit, at most one per poll.
-    uploaded_this_visit: usize,
     /// The Codex was open on the previous poll.
     codex_open: bool,
     /// Speaker line on screen, its length, and the fx time it appeared, for
@@ -68,7 +66,7 @@ fn speak_time(n: usize) -> f32 {
     (n as f32 * SPEAK_PER_CHAR).clamp(1.0, 4.0)
 }
 
-impl PortraitArt {
+impl<T> PortraitArt<T> {
     pub(super) fn new() -> Self {
         let hud_left = portrait_art::ALL.iter().filter(|w| w.hud_key().is_some()).count();
         Self {
@@ -78,13 +76,15 @@ impl PortraitArt {
             hud_inked: false,
             replaced: Vec::new(),
             painted: portrait_art::PaintedLoader::default(),
-            uploaded_this_visit: 0,
             codex_open: false,
             line: std::cell::Cell::new(None),
             line_t0: std::cell::Cell::new(0.0),
         }
     }
 
+}
+
+impl PortraitArt {
     pub(super) fn destroy(&mut self, context: &gpu::Context) {
         for (_, t) in self.retired.drain(..) {
             context.destroy_texture_view(t.view);
@@ -129,25 +129,41 @@ pub(crate) fn scene_layout(line: Option<&crate::dialog::Line>, w: f32, h: f32) -
     (rect, text_w.max(0.05))
 }
 
-impl Renderer {
-    /// The painted portrait a unit shipped with, if it was parked when the
-    /// inked bust replaced it; otherwise whatever the portrait key holds now.
-    pub(super) fn painted_portrait(&self, rel: &str) -> gpu::TextureView {
-        let painted = format!("{PAINTED_PREFIX}{rel}");
-        self.images.get(&painted).map(|t| t.view).unwrap_or_else(|| self.tex(rel))
-    }
+/// Texture operations used by the portrait upload and retirement path.
+trait PortraitBackend {
+    type Tex;
+    fn upload(&self, name: &str, w: u32, h: u32, px: &[u8]) -> Self::Tex;
+    fn free(&self, t: Self::Tex);
+}
 
+impl PortraitBackend for gpu::Context {
+    type Tex = GpuTex;
+    fn upload(&self, name: &str, w: u32, h: u32, px: &[u8]) -> GpuTex {
+        super::util::upload_rgba(self, name, w, h, px)
+    }
+    fn free(&self, t: GpuTex) {
+        self.destroy_texture_view(t.view);
+        self.destroy_texture(t.texture);
+    }
+}
+
+/// The part of the renderer that polls, uploads and frees portrait textures.
+struct PortraitPoll<'a, T> {
+    images: &'a mut HashMap<String, T>,
+    portraits: &'a mut PortraitArt<T>,
+}
+
+impl<T> PortraitPoll<'_, T> {
     /// Upload any portraits the background bake finished (call once per
     /// frame before render; cheap when nothing is pending).
-    pub fn poll_portraits(&mut self, context: &gpu::Context, codex_open: bool) {
+    fn poll_portraits<B: PortraitBackend<Tex = T>>(&mut self, context: &B, codex_open: bool) {
         for (_, age) in self.portraits.retired.iter_mut().map(|(a, t)| (t, a)) {
             *age += 1;
         }
         let (keep, old): (Vec<_>, Vec<_>) = std::mem::take(&mut self.portraits.retired).into_iter().partition(|(a, _)| *a < RETIRE_FRAMES);
         self.portraits.retired = keep;
         for (_, t) in old {
-            context.destroy_texture_view(t.view);
-            context.destroy_texture(t.texture);
+            context.free(t);
         }
         if let Some(bake) = self.portraits.bake.as_mut() {
             let finished = bake.poll();
@@ -159,9 +175,9 @@ impl Renderer {
         self.sync_painted(context, codex_open);
     }
 
-    fn upload_baked(&mut self, context: &gpu::Context, finished: Vec<portrait_art::Baked>) {
+    fn upload_baked<B: PortraitBackend<Tex = T>>(&mut self, context: &B, finished: Vec<portrait_art::Baked>) {
         for (key, w, h, px) in finished {
-            let tex = super::util::upload_rgba(context, key, w, h, &px);
+            let tex = context.upload(key, w, h, &px);
             if let Some(prev) = self.images.insert(key.into(), tex) {
                 // The Codex keeps the painted portraits, but only while it
                 // is open: otherwise the replaced file texture is freed and
@@ -211,12 +227,9 @@ impl Renderer {
     /// poll. Until a painted portrait is up, the card draws the inked bust.
     /// When the Codex closes, every parked painted texture is freed,
     /// whether it was parked or uploaded, and whatever state the bake is in.
-    fn sync_painted(&mut self, context: &gpu::Context, codex_open: bool) {
+    fn sync_painted<B: PortraitBackend<Tex = T>>(&mut self, context: &B, codex_open: bool) {
         self.portraits.painted.poll();
         if codex_open {
-            if !self.portraits.codex_open {
-                self.portraits.uploaded_this_visit = 0;
-            }
             let keys = self.codex_painted_keys();
             for key in &keys {
                 self.portraits.painted.request(key);
@@ -228,16 +241,15 @@ impl Renderer {
                     continue;
                 }
                 if let Some((w, h, px)) = self.portraits.painted.ready(key) {
-                    let tex = super::util::upload_rgba(context, &painted, *w, *h, px);
+                    let tex = context.upload(&painted, *w, *h, px);
                     self.images.insert(painted, tex);
-                    self.portraits.uploaded_this_visit += 1;
                     break;
                 }
             }
         } else {
             // Also catches textures parked while the Codex was open, and a
             // Codex that closes in the same frame the bake lands.
-            let parked: Vec<String> = Self::painted_keys_to_free(codex_open, self.images.keys()).into_iter().cloned().collect();
+            let parked: Vec<String> = Renderer::painted_keys_to_free(codex_open, self.images.keys()).into_iter().cloned().collect();
             for k in parked {
                 if let Some(t) = self.images.remove(&k) {
                     self.portraits.retired.push((0, t));
@@ -245,6 +257,23 @@ impl Renderer {
             }
         }
         self.portraits.codex_open = codex_open;
+    }
+
+}
+
+impl Renderer {
+    /// The painted portrait a unit shipped with, if it was parked when the
+    /// inked bust replaced it; otherwise whatever the portrait key holds now.
+    pub(super) fn painted_portrait(&self, rel: &str) -> gpu::TextureView {
+        let painted = format!("{PAINTED_PREFIX}{rel}");
+        self.images.get(&painted).map(|t| t.view).unwrap_or_else(|| self.tex(rel))
+    }
+
+    /// Upload any portraits the background bake finished (call once per
+    /// frame before render; cheap when nothing is pending).
+    pub fn poll_portraits(&mut self, context: &gpu::Context, codex_open: bool) {
+        PortraitPoll { images: &mut self.images, portraits: &mut self.portraits }
+            .poll_portraits(context, codex_open);
     }
 
     /// Painted textures to drop now: all of them while the Codex is closed.
@@ -399,6 +428,30 @@ mod painted_tests {
     }
 
     #[test]
+    fn queued_painted_loads_share_one_worker() {
+        let mut l = portrait_art::PaintedLoader::default();
+        assert!(!l.has_worker(), "worker starts on demand");
+        let missing = "art/does-not-exist-queue-test.jpg";
+        let keys = [missing, "art/clare.jpg", "art/miria.jpg", "art/helen.jpg"];
+        for k in keys {
+            l.request(k);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut failed = Vec::new();
+        loop {
+            failed.extend(l.poll());
+            if keys[1..].iter().all(|k| l.ready(k).is_some()) && l.failed(missing) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "queued loads finish after a failed one");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(failed, vec![missing]);
+        assert!(l.has_worker());
+        assert_eq!(l.worker_threads(), 1, "all queued portraits were decoded by one worker");
+    }
+
+    #[test]
     fn painted_loads_decode_in_the_background_and_stay_cached() {
         let mut l = portrait_art::PaintedLoader::default();
         l.request("art/clare.jpg");
@@ -419,14 +472,247 @@ mod painted_tests {
 #[cfg(test)]
 mod leak_tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct FakeGpu {
+        next: RefCell<usize>,
+        live: RefCell<BTreeMap<usize, String>>,
+        freed: RefCell<Vec<usize>>,
+    }
+
+    impl PortraitBackend for FakeGpu {
+        type Tex = usize;
+        fn upload(&self, name: &str, w: u32, h: u32, px: &[u8]) -> usize {
+            assert_eq!(px.len() as u32, w * h * 4);
+            let mut next = self.next.borrow_mut();
+            *next += 1;
+            self.live.borrow_mut().insert(*next, name.to_string());
+            *next
+        }
+        fn free(&self, t: usize) {
+            assert!(self.live.borrow_mut().remove(&t).is_some(), "texture {t} freed twice or unknown");
+            self.freed.borrow_mut().push(t);
+        }
+    }
+
+    /// Replaces the background bake with a channel the test controls, and
+    /// cancels the original bake by dropping its receiver.
+    fn held_bake<T>(p: &mut PortraitArt<T>) -> std::sync::mpsc::Sender<portrait_art::Baked> {
+        let (bake, tx) = portrait_art::Bake::held();
+        p.bake = Some(bake);
+        tx
+    }
+
+    fn run_closing_codex<B: PortraitBackend>(
+        g: &B,
+        images: &mut HashMap<String, B::Tex>,
+        portraits: &mut PortraitArt<B::Tex>,
+        mut check: impl FnMut(&str, &HashMap<String, B::Tex>, &PortraitArt<B::Tex>),
+    ) {
+        let tx = held_bake(portraits);
+        portraits.codex_open = false;
+        let mut r = PortraitPoll { images, portraits };
+
+        r.poll_portraits(g, true);
+        assert!(r.portraits.bake.is_some());
+        check("opened", r.images, r.portraits);
+
+        // The first baked bust lands while the Codex is open; the rest of
+        // the bake is still pending.
+        tx.send(("art/clare.jpg", 2, 2, vec![255; 16])).unwrap();
+        r.poll_portraits(g, true);
+        assert!(r.portraits.bake.is_some(), "bake is still unfinished");
+        assert!(r.images.contains_key("painted/art/clare.jpg"), "painted texture parked");
+        check("parked", r.images, r.portraits);
+
+        // Close before the bake finishes, on the same poll that another
+        // baked bust lands.
+        tx.send(("art/miria.jpg", 2, 2, vec![255; 16])).unwrap();
+        r.poll_portraits(g, false);
+        assert!(r.portraits.bake.is_some());
+        assert!(!r.images.keys().any(|k| k.starts_with(PAINTED_PREFIX)));
+        check("closed", r.images, r.portraits);
+
+        drop(tx);
+        for _ in 0..8 {
+            r.poll_portraits(g, false);
+        }
+        assert!(r.portraits.retired.is_empty(), "retired textures were destroyed");
+
+        // Loads that finish after closing must not bring textures back.
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            r.poll_portraits(g, false);
+        }
+        assert!(!r.images.keys().any(|k| k.starts_with(PAINTED_PREFIX)));
+        assert!(r.portraits.retired.is_empty());
+        assert!(r.images.contains_key("art/clare.jpg"));
+        assert!(r.images.contains_key("art/miria.jpg"));
+        check("freed", r.images, r.portraits);
+
+        // Reopening reloads the painted portraits; closing frees them again.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            r.poll_portraits(g, true);
+            if ["painted/art/clare.jpg", "painted/art/miria.jpg"].iter().all(|k| r.images.contains_key(*k)) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "painted portraits reload on reopening");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        check("reopened", r.images, r.portraits);
+        for _ in 0..8 {
+            r.poll_portraits(g, false);
+        }
+        assert!(!r.images.keys().any(|k| k.starts_with(PAINTED_PREFIX)));
+        assert!(r.portraits.retired.is_empty());
+        check("closed again", r.images, r.portraits);
+    }
 
     #[test]
     fn closing_the_codex_frees_painted_textures_parked_before_the_bake_finished() {
-        // Codex opened before the inked bake landed: the bake then parked
-        // the painted file textures under painted/<key>.
-        let keys: Vec<String> = ["art/clare.jpg", "painted/art/clare.jpg", "painted/art/raki.jpg", "portrait/scene/clare"].iter().map(|s| s.to_string()).collect();
-        assert!(Renderer::painted_keys_to_free(true, keys.iter()).is_empty(), "kept while the Codex is open");
-        let freed = Renderer::painted_keys_to_free(false, keys.iter());
-        assert_eq!(freed, vec![&keys[1], &keys[2]], "every parked painted texture goes when it closes");
+        let g = FakeGpu::default();
+        let mut images = HashMap::new();
+        let mut originals = Vec::new();
+        for key in ["art/clare.jpg", "art/miria.jpg"] {
+            let t = g.upload(key, 2, 2, &[0; 16]);
+            originals.push(t);
+            images.insert(key.to_string(), t);
+        }
+        let scene = g.upload("portrait/scene/clare", 2, 2, &[0; 16]);
+        images.insert("portrait/scene/clare".into(), scene);
+        let mut portraits = PortraitArt::<usize>::new();
+
+        run_closing_codex(&g, &mut images, &mut portraits, |stage, images, portraits| {
+            let live = g.live.borrow();
+            let painted: Vec<usize> = live.iter().filter(|(_, n)| n.starts_with(PAINTED_PREFIX)).map(|(id, _)| *id).collect();
+            match stage {
+                "opened" | "parked" => {
+                    // Parked textures keep their original diagnostic names.
+                    assert!(!g.freed.borrow().contains(&originals[0]));
+                    if stage == "parked" {
+                        assert_eq!(images["painted/art/clare.jpg"], originals[0]);
+                    }
+                }
+                "closed" => {
+                    let retired: Vec<usize> = portraits.retired.iter().map(|(_, t)| *t).collect();
+                    for id in &originals {
+                        assert!(retired.contains(id), "original texture {id} queued for destruction");
+                    }
+                }
+                "freed" | "closed again" => {
+                    assert!(painted.is_empty(), "{stage}: painted textures still alive: {painted:?}");
+                    for id in &originals {
+                        assert!(!live.contains_key(id), "original texture {id} destroyed");
+                    }
+                    // Exactly the current image map remains on the GPU.
+                    let mut mapped: Vec<usize> = images.values().copied().collect();
+                    mapped.sort_unstable();
+                    assert_eq!(live.keys().copied().collect::<Vec<_>>(), mapped);
+                    assert!(live.contains_key(&scene));
+                }
+                "reopened" => assert_eq!(painted.len(), 2),
+                _ => unreachable!(),
+            }
+        });
+    }
+}
+
+#[cfg(all(test, target_os = "linux", not(gles)))]
+mod gpu_leak_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static GPU_MESSAGES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    struct CaptureLog;
+    impl log::Log for CaptureLog {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.level() <= log::Level::Info && m.target().starts_with("blade_graphics")
+        }
+        fn log(&self, r: &log::Record) {
+            if self.enabled(r.metadata()) {
+                let _ = GPU_MESSAGES.try_with(|m| {
+                    if let Ok(mut m) = m.try_borrow_mut() {
+                        if let Some(v) = m.as_mut() {
+                            let msg = format!("{}", r.args());
+                            if msg.starts_with("Destroying texture ") || msg.starts_with("Leaked GPU memory") {
+                                v.push(msg);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        fn flush(&self) {}
+    }
+    static LOGGER: CaptureLog = CaptureLog;
+
+    #[test]
+    fn headless_renderer_frees_codex_textures_when_closed_before_bake_finishes() {
+        let context = match unsafe {
+            gpu::Context::init(gpu::ContextDesc { presentation: false, validation: false, ..Default::default() })
+        } {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("skipping headless renderer test: no GPU context ({e:?})");
+                return;
+            }
+        };
+        let capturing = log::set_logger(&LOGGER).is_ok();
+        if capturing {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+        GPU_MESSAGES.with(|m| *m.borrow_mut() = Some(Vec::new()));
+
+        let mut r = Renderer::new(
+            &context,
+            gpu::Extent { width: 320, height: 200, depth: 1 },
+            gpu::TextureFormat::Rgba8Unorm,
+        );
+        let (bake, tx) = portrait_art::Bake::held();
+        r.portraits.bake = Some(bake);
+        let originals: Vec<gpu::Texture> = ["art/clare.jpg", "art/miria.jpg"]
+            .iter()
+            .map(|k| r.images[*k].texture)
+            .collect();
+
+        r.poll_portraits(&context, true);
+        tx.send(("art/clare.jpg", 2, 2, vec![255; 16])).unwrap();
+        r.poll_portraits(&context, true);
+        assert!(r.portraits.bake.is_some());
+        assert_eq!(r.images["painted/art/clare.jpg"].texture, originals[0]);
+
+        tx.send(("art/miria.jpg", 2, 2, vec![255; 16])).unwrap();
+        r.poll_portraits(&context, false);
+        assert!(r.portraits.bake.is_some(), "Codex closed before the bake finished");
+        assert!(!r.images.keys().any(|k| k.starts_with(PAINTED_PREFIX)));
+        drop(tx);
+        super::super::util::finish_uploads(&context);
+        for _ in 0..8 {
+            r.poll_portraits(&context, false);
+        }
+        assert!(!r.images.keys().any(|k| k.starts_with(PAINTED_PREFIX)));
+        assert!(r.portraits.retired.is_empty());
+        assert!(r.images.contains_key("art/clare.jpg") && r.images.contains_key("art/miria.jpg"));
+
+        if capturing {
+            GPU_MESSAGES.with(|m| {
+                let m = m.borrow();
+                let m = m.as_ref().unwrap();
+                for t in &originals {
+                    let debug = format!("{:?}", t);
+                    let raw = debug.split("raw: ").nth(1).unwrap().split(", memory_handle:").next().unwrap();
+                    let prefix = format!("Destroying texture {raw},");
+                    assert_eq!(m.iter().filter(|s| s.starts_with(&prefix)).count(), 1, "{prefix}");
+                }
+            });
+        }
+        r.destroy(&context);
+        GPU_MESSAGES.with(|m| *m.borrow_mut() = None);
     }
 }
