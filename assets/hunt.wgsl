@@ -161,9 +161,25 @@ fn vs_main(v: Vertex) -> VSOut {
     var lp = apply_affine(skin, v.pos);
     let c = locals.pose.x;
     let s = locals.pose.y;
+    // Dying yoma (render-only): pose.w <= -2 marks a corpse and pose.z is the
+    // half-separation of a split along the cut. Body space x (left/right) is
+    // stored as -z, so the halves slide apart sideways and topple outward.
+    let dying = locals.pose.w <= -1.5;
+    if (dying && locals.pose.z > 0.0) {
+        // Collapse: the whole body tips backward about its feet.
+        // Stored x is -forward, so forward is -lp.x.
+        let ang = locals.pose.z * 1.45;
+        let ca = cos(ang);
+        let sa = sin(ang);
+        let f = -lp.x;
+        let f2 = f * ca - lp.y * sa;
+        let y2 = f * sa + lp.y * ca;
+        lp = vec3<f32>(-f2, max(y2, 0.0), lp.z);
+    }
     let rx = lp.x * c - lp.z * s;
     let rz = lp.x * s + lp.z * c;
-    lp = vec3<f32>(rx, lp.y + locals.pose.z * rx, rz);
+    let lean = select(locals.pose.z, 0.0, dying);
+    lp = vec3<f32>(rx, lp.y + lean * rx, rz);
     var n0 = linear * v.normal;
     n0 = vec3<f32>(n0.x * c - n0.z * s, n0.y, n0.x * s + n0.z * c);
     let p = vec3<f32>(
@@ -195,7 +211,7 @@ fn vs_main(v: Vertex) -> VSOut {
     let lamp_k = select(1.0, WARRIOR_LAMP, warrior);
     lit += lamp(p, n, globals.lamp0, globals.lamp0c) * lamp_k;
     lit += lamp(p, n, globals.lamp1, globals.lamp1c) * lamp_k;
-    lit += albedo * locals.pose.w;
+    lit += albedo * max(locals.pose.w, 0.0);
     // Plate and blade: a cold, tight sun glint (metal in vc.w).
     let glint = pow(max(dot(reflect(-sun_dir, n), VIEW), 0.0), 10.0);
     lit += vec3<f32>(0.78, 0.84, 0.95) * (glint * 0.9 * vc.w);
@@ -232,7 +248,8 @@ fn vs_main(v: Vertex) -> VSOut {
     o.rel = vec4<f32>((p - globals.depth_origin_scale.xyz) * inv, globals.screen.z);
     o.normal = n;
     o.mat = locals.mat;
-    o.local = vec4<f32>(v.pos, 0.0);
+    // Corpse dissolve amount 0..1 rides in local.w (0 for everything else).
+    o.local = vec4<f32>(v.pos, select(0.0, clamp(-locals.pose.w - 2.0, 0.0, 1.0), dying));
     o.rim = rim;
     o.torch = vec4<f32>((p.xz - globals.torch.xy) / max(globals.torch.z, 0.001), globals.torch.w, globals.screen.w);
     o.ndc = vec2<f32>(ndc_x, ndc_y);
@@ -873,7 +890,17 @@ fn c4_light(c: vec3<f32>, v: VSOut, fighter: bool) -> vec3<f32> {
 
 @fragment
 fn fs_main(v: VSOut) -> @location(0) vec4<f32> {
-    let c = surface(v);
+    var c = surface(v);
+    if (v.local.w > 0.0) {
+        // Ink dissolve: dithered breakup creeping up from the ground, the
+        // dissolving edge darkening to ink.
+        let n = hash2(floor(v.clip.xy / 2.0)) * 0.55 + clamp(v.local.y, 0.0, 1.0) * 0.45;
+        if (n < v.local.w * 1.05) {
+            discard;
+        }
+        let edge = 1.0 - smoothstep(v.local.w * 1.05, v.local.w * 1.05 + 0.18, n);
+        c = vec4<f32>(mix(c.xyz, vec3<f32>(0.02, 0.015, 0.025), edge), c.w);
+    }
     if (abs(v.mat.x - MAT_INK) < 0.5 || v.mat.x > MAT_WEATHER - 0.5) {
         return c;
     }

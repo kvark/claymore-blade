@@ -28,37 +28,90 @@ pub struct Look {
     pub claw_scale: f32,
     /// Jaw elongation multiplier.
     pub jaw_scale: f32,
+    /// Silhouette family built on the shared 8-joint skeleton.
+    pub form: Form,
+}
+
+/// Body plan for a yoma variant. Joints and pivots stay the common layout,
+/// so every FightClip drives each form unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Broad hunched back, heavy right arm, swept horns.
+    Hulk,
+    /// Elongated limbs and neck, swept-back crest.
+    Stretch,
+    /// Small, low, forward-hunched sprinter with a spiny ridge.
+    Skitter,
 }
 
 pub const COMMON: Look = Look {
-    flesh: [0.22, 0.21, 0.23],
-    sinew: [0.31, 0.29, 0.31],
-    cloth: [0.08, 0.08, 0.11],
-    hair: [0.38, 0.24, 0.14],
-    eye: [0.98, 0.80, 0.16],
+    flesh: [0.25, 0.19, 0.17],
+    sinew: [0.36, 0.27, 0.23],
+    cloth: [0.09, 0.07, 0.08],
+    hair: [0.30, 0.18, 0.11],
+    eye: [1.0, 0.52, 0.12],
     claw_base: [0.85, 0.81, 0.72],
     claw_tip: [0.64, 0.06, 0.05],
     arm_reach: 1.08,
     claw_scale: 1.28,
     jaw_scale: 1.28,
+    form: Form::Hulk,
 };
 
 pub const STRETCH: Look = Look {
-    flesh: [0.27, 0.26, 0.29],
-    sinew: [0.37, 0.35, 0.38],
+    flesh: [0.30, 0.31, 0.36],
+    sinew: [0.42, 0.43, 0.48],
     cloth: [0.07, 0.06, 0.09],
-    hair: [0.18, 0.16, 0.19],
-    eye: [0.95, 0.88, 0.24],
+    hair: [0.12, 0.12, 0.16],
+    eye: [0.55, 0.92, 1.0],
     claw_base: [0.88, 0.84, 0.76],
     claw_tip: [0.74, 0.05, 0.05],
     arm_reach: 1.24,
     claw_scale: 1.32,
     jaw_scale: 1.18,
+    form: Form::Stretch,
+};
+
+/// Small, fast common yoma: sickly olive hide and a hot green eye glow.
+pub const SKITTER: Look = Look {
+    flesh: [0.20, 0.23, 0.16],
+    sinew: [0.30, 0.33, 0.22],
+    cloth: [0.07, 0.08, 0.06],
+    hair: [0.10, 0.11, 0.08],
+    eye: [0.62, 1.0, 0.30],
+    claw_base: [0.82, 0.80, 0.70],
+    claw_tip: [0.55, 0.08, 0.05],
+    arm_reach: 1.0,
+    claw_scale: 1.1,
+    jaw_scale: 1.05,
+    form: Form::Skitter,
 };
 
 pub fn look_for(template_id: &str) -> Look {
     match template_id {
         "yoma_stretch" => STRETCH,
+        _ => COMMON,
+    }
+}
+
+/// Mesh id of the small skitter variant (a second look for common yoma).
+pub const SKITTER_MESH: &str = "yoma_skitter";
+
+/// Which variant a board unit wears. Long Yoma stretch; common yoma split
+/// between the hulk and the skitter by a stable hash of the unit id, so the
+/// same enemy always looks the same and rules are untouched.
+pub fn variant_mesh(template_id: &str, unit_id: &str) -> &'static str {
+    if template_id == "yoma_stretch" {
+        return "yoma_stretch";
+    }
+    let h = unit_id.bytes().fold(2166136261u32, |a, b| (a ^ b as u32).wrapping_mul(16777619));
+    if h & 1 == 1 { SKITTER_MESH } else { "yoma" }
+}
+
+pub fn look_for_mesh(mesh_id: &str) -> Look {
+    match mesh_id {
+        "yoma_stretch" => STRETCH,
+        SKITTER_MESH => SKITTER,
         _ => COMMON,
     }
 }
@@ -454,11 +507,202 @@ pub fn build(look: &Look) -> WarriorMesh {
         );
     }
 
+    // --- Variant features (same joints: horns/crest ride the head, hump the torso) ---
+    let horn = pack([0.62, 0.58, 0.50], 0.1);
+    match look.form {
+        Form::Hulk => {
+            // Swept ram horns curling out and back from the temples.
+            for sx in [1.0f32, -1.0] {
+                b.tube(
+                    &[
+                        (add(head, [sx * 0.040, 0.040, 0.000]), 0.020, 0.020),
+                        (add(head, [sx * 0.085, 0.070, -0.030]), 0.015, 0.015),
+                        (add(head, [sx * 0.110, 0.060, -0.080]), 0.009, 0.009),
+                        (add(head, [sx * 0.105, 0.020, -0.105]), 0.002, 0.002),
+                    ],
+                    5,
+                    z,
+                    hb,
+                    horn,
+                );
+            }
+            // Heavy shoulder hump rising behind the neck.
+            b.blob([0.0, 0.83, 0.020], [0.135, 0.075, 0.095], 4, 8, rigid(1), flesh);
+        }
+        Form::Stretch => {
+            // Swept-back crest of long thin spines.
+            for (i, hx) in [-0.03f32, 0.0, 0.03].into_iter().enumerate() {
+                let base = add(head, [hx, 0.045, -0.02]);
+                let tip = add(base, [hx * 1.5, 0.05 - 0.01 * i as f32, -0.15]);
+                b.tube(&[(base, 0.010, 0.010), (tip, 0.002, 0.002)], 4, x, hb, hair);
+            }
+        }
+        Form::Skitter => {
+            // Row of short spines down the hunched back.
+            for i in 0..4 {
+                let t = i as f32 / 3.0;
+                let base = [0.0, 0.56 + t * 0.22, -0.05 + t * 0.07];
+                let tip = add(base, [0.0, 0.05, -0.05]);
+                b.tube(&[(base, 0.012, 0.012), (tip, 0.002, 0.002)], 4, x, rigid(1), sinew);
+            }
+            // Big swept ears.
+            for sx in [1.0f32, -1.0] {
+                b.tube(
+                    &[
+                        (add(head, [sx * 0.045, 0.885 - 0.875, -0.0]), 0.012, 0.016),
+                        (add(head, [sx * 0.110, 0.070, -0.070]), 0.002, 0.003),
+                    ],
+                    4,
+                    z,
+                    hb,
+                    flesh,
+                );
+            }
+        }
+    }
+
+    reshape_form(&mut b.out, look.form);
+
     let total = b.out.len() as u32;
     WarriorMesh {
         verts: b.out,
         sheathed: (0, total),
         drawn: (0, total),
+    }
+}
+
+
+/// Proportions per form, applied per joint around that joint's pivot so the
+/// shared skeleton and its clips keep working. Scales are in body space
+/// (x right, y up, z forward); stored vertices are [-z, y, -x].
+fn reshape_form(verts: &mut [WarriorVertex], form: Form) {
+    if form == Form::Hulk {
+        // Hulk keeps the base proportions and only gains bulk below.
+    }
+    let piv = pivots();
+    for v in verts.iter_mut() {
+        let j = (v.2 & 0xff) as usize;
+        let p = piv[j.min(JOINTS - 1)];
+        // body space
+        let mut b = [-v.0[2], v.0[1], -v.0[0]];
+        let pb = [-p[2], p[1], -p[0]];
+        let mut d = sub(b, pb);
+        match form {
+            Form::Hulk => {
+                match j {
+                    1 => {
+                        d[0] *= 1.42; // broad back / chest
+                        d[2] *= 1.30;
+                        d[1] *= 1.04;
+                    }
+                    0 => {
+                        d[0] *= 1.30;
+                        d[2] *= 1.20;
+                    }
+                    2 | 7 => {
+                        d[0] *= 1.18;
+                        d[2] *= 1.08;
+                    }
+                    3 => {
+                        // heavy right arm: thick, but not longer, so the
+                        // claws still clear the ground.
+                        d[0] *= 1.75;
+                        d[2] *= 1.75;
+                        d[1] *= 1.08;
+                    }
+                    4 => {
+                        d[0] *= 1.35;
+                        d[2] *= 1.35;
+                        d[1] *= 1.04;
+                    }
+                    5 | 6 => {
+                        d[0] *= 1.45;
+                        d[2] *= 1.40;
+                    }
+                    _ => {}
+                }
+                b = add(pb, d);
+                // slight forward hunch of the upper body
+                if matches!(j, 1 | 2 | 7) {
+                    b[2] += 0.02;
+                }
+            }
+            Form::Stretch => {
+                match j {
+                    3 | 4 => {
+                        // elongate arms away from the shoulder, thinner
+                        d[0] *= 0.82;
+                        d[2] *= 0.82;
+                        d[1] *= 1.22;
+                        b = add(pb, d);
+                        b[1] -= 0.05;
+                    }
+                    5 | 6 => {
+                        d[0] *= 0.80;
+                        d[2] *= 0.80;
+                        d[1] *= 1.12;
+                        b = add(pb, d);
+                        b[1] += 0.055; // hips ride higher on long legs
+                    }
+                    2 | 7 => {
+                        d[0] *= 0.86;
+                        d = mul(d, 1.0);
+                        d[2] *= 1.12;
+                        b = add(pb, d);
+                        // long neck: push the skull forward and up
+                        b[2] += 0.075;
+                        b[1] += 0.075;
+                    }
+                    1 => {
+                        d[0] *= 0.84;
+                        d[2] *= 0.86;
+                        d[1] *= 1.12;
+                        b = add(pb, d);
+                        b[1] += 0.055;
+                    }
+                    0 => {
+                        d[0] *= 0.86;
+                        b = add(pb, d);
+                        b[1] += 0.055;
+                    }
+                    _ => {
+                        b = add(pb, d);
+                    }
+                }
+            }
+            Form::Skitter => {
+                // Whole body smaller and lower, head thrust forward.
+                let k = 0.74;
+                d = mul(d, k);
+                match j {
+                    3 | 4 => {
+                        d[1] *= 1.05;
+                        b = add(pb, d);
+                        b[1] = pb[1] + (b[1] - pb[1]) - 0.0;
+                    }
+                    _ => {
+                        b = add(pb, d);
+                    }
+                }
+                // compress height toward the ground and hunch forward
+                b[1] *= 0.80;
+                if matches!(j, 2 | 7) {
+                    b[2] += 0.05;
+                    b[1] -= 0.03;
+                }
+                if j == 1 {
+                    b[2] += 0.03;
+                }
+            }
+        }
+        v.0 = [-b[2], b[1], -b[0]];
+    }
+    if form == Form::Skitter {
+        // Drop the small body so its feet meet the ground again.
+        let min_y = verts.iter().map(|v| v.0[1]).fold(f32::MAX, f32::min);
+        for v in verts.iter_mut() {
+            v.0[1] -= min_y;
+        }
     }
 }
 
@@ -540,8 +784,8 @@ mod tests {
 
     #[test]
     fn yoma_mesh_fits_unit_envelope_and_has_distinct_colors() {
-        for id in ["yoma", "yoma_stretch"] {
-            let mesh = build(&look_for(id));
+        for id in ["yoma", "yoma_stretch", "yoma_skitter"] {
+            let mesh = build(&look_for_mesh(id));
             assert!(mesh.verts.len() > 1000, "{id} too sparse: {}", mesh.verts.len());
             assert!(mesh.verts.len() < 8000, "{id} too heavy: {}", mesh.verts.len());
             let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
@@ -552,7 +796,10 @@ mod tests {
                 cols.insert(col);
             }
             assert!(min_y >= -0.05 && min_y <= 0.05, "{id} feet at {min_y}");
-            assert!(max_y >= 0.85 && max_y <= 1.10, "{id} crown at {max_y}");
+            // The skitter is deliberately small and low.
+            let (lo, hi) = if id == "yoma_skitter" { (0.5, 0.75) } else { (0.85, 1.10) };
+            assert!(max_y >= lo && max_y <= hi, "{id} crown at {max_y}");
+            println!("{id}: {} verts, crown {max_y:.3}", mesh.verts.len());
             assert!(cols.len() >= 6, "{id} needs distinct flesh/sinew/claw/eye/fang/hair colors");
         }
     }
